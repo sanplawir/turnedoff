@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; upgrade-insecure-requests;">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#060a14">
+  <meta name="description" content="turnedoff — Sync recent news while online, ask AI anything while completely offline. Lean 11.3 MB Android APK with on-device RAG, MediaPipe GenAI LLM support, and 100% local privacy.">
+  <meta property="og:title" content="turnedoff — Offline-First AI News &amp; Knowledge for Android">
+  <meta property="og:description" content="Sync recent news while online. Ask AI anything when your internet is turned off.">
+  <meta property="og:image" content="https://sanplawir.github.io/turnedoff/assets/og-preview.png">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://sanplawir.github.io/turnedoff/">
+  <title>turnedoff — Offline-First AI for Android</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="64x64" href="./assets/favicon-64.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">
+        <img src="./assets/logo-512.png" alt="turnedoff logo" width="36" height="36">
+        <span>turnedoff</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#how-it-works">How It Works</a>
+        <a href="#security">Security</a>
+        <a href="#install">Install</a>
+        <a class="nav-cta" data-apk-download href="https://github.com/sanplawir/turnedoff/releases/download/v1.0.0/turnedoff-arm64.apk" download="turnedoff-arm64.apk" rel="noopener noreferrer">Download APK</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <div class="hero-logo-wrap">
+          <img class="hero-logo" src="./assets/logo-512.png" alt="turnedoff app icon" width="112" height="112">
+        </div>
+        <div>
+          <span class="pill">
+            <span class="pill-dot"></span>
+            Offline-First Android AI · <span id="version-label">v1.0.0</span>
+          </span>
+        </div>
+        <h1>
+          Ask AI about recent news<br>
+          even when <span class="accent-grad">turnedoff</span>
+        </h1>
+        <p class="hero-sub">
+          Automatically sync fresh news over HTTPS whenever you connect, then search, summarize, and ask questions with cited sources—completely offline with zero cloud tracking.
+        </p>
+
+        <div class="cta-row">
+          <a class="btn-primary" id="hero-download-btn" data-apk-download href="https://github.com/sanplawir/turnedoff/releases/download/v1.0.0/turnedoff-arm64.apk" download="turnedoff-arm64.apk" rel="noopener noreferrer">
+            Download turnedoff APK (11.3 MB)
+          </a>
+          <a class="btn-secondary" href="https://github.com/sanplawir/turnedoff" target="_blank" rel="noopener noreferrer">
+            View Source on GitHub
+          </a>
+        </div>
+
+        <div class="meta-strip">
+          <span>Android 8.0+ (arm64-v8a)</span>
+          <span>·</span>
+          <span>11.3 MB Optimized &amp; R8-Shrunk</span>
+          <span>·</span>
+          <span>Signed Release APK</span>
+          <span>·</span>
+          <span>Zero Ads &amp; Zero Telemetry</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="how-it-works">
+      <div class="container">
+        <p class="section-label">Architecture</p>
+        <h2>How offline AI stays up to date</h2>
+        <p class="section-intro">
+          Instead of retraining a huge model, turnedoff separates a frozen on-device AI engine from a lightweight, auto-syncing SQLite FTS5 news vault.
+        </p>
+
+        <div class="grid-3">
+          <article class="card">
+            <div class="step-num">1</div>
+            <h3>Auto-Sync When Online</h3>
+            <p>Android WorkManager quietly fetches clean text from your chosen HTTPS RSS &amp; Atom feeds when Wi-Fi or data is available—using only kilobytes per refresh.</p>
+          </article>
+          <article class="card">
+            <div class="step-num">2</div>
+            <h3>Ask Anything Offline</h3>
+            <p>In airplane mode or on a subway, SQLite FTS5 finds the top matching recent articles in milliseconds and hands them to the on-device RAG or MediaPipe LLM engine.</p>
+          </article>
+          <article class="card">
+            <div class="step-num">3</div>
+            <h3>Queue Missing Topics</h3>
+            <p>If nothing synced covers your question yet, turnedoff never hallucinates—tap <strong>Queue for Next Sync</strong> and get notified the moment you reconnect.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="container">
+        <p class="section-label">Capabilities</p>
+        <h2>Engineered for speed, accuracy, and zero bloat</h2>
+        <p class="section-intro">
+          Every feature is built natively in Kotlin and Jetpack Compose with strict R8 minification so the entire APK stays lean at 11.3 MB.
+        </p>
+
+        <div class="grid-3">
+          <article class="card">
+            <span class="card-badge">Sync Engine</span>
+            <h3>Smart Online Auto-Sync</h3>
+            <p>Follow World, Tech, Science, Business, and Sports feeds—or add custom HTTPS RSS/Atom sources. Includes Wi-Fi-only toggle, sync intervals, and auto-expiry (7/14/30 days).</p>
+          </article>
+          <article class="card">
+            <span class="card-badge emerald">Zero Download Ready</span>
+            <h3>Dual-Mode Offline AI</h3>
+            <p>Works out of the box with the built-in Instant Offline RAG Engine, plus optional in-app download or local import of open-weight MediaPipe/LiteRT <code>.task</code> LLMs (Qwen 2.5 0.5B &amp; 1.5B).</p>
+          </article>
+          <article class="card">
+            <span class="card-badge emerald">Anti-Hallucination</span>
+            <h3>Grounded Citations &amp; Reader</h3>
+            <p>Every answer cites exact cached headlines, publishers, and timestamps. Tap any citation to open the full ad-free article in the built-in Offline Reader.</p>
+          </article>
+          <article class="card">
+            <span class="card-badge">Async Queue</span>
+            <h3>Ask Now, Fetch Later</h3>
+            <p>Queue breaking-news questions while disconnected. When your phone gets signal again, turnedoff fetches fresh coverage automatically and alerts you.</p>
+          </article>
+          <article class="card">
+            <span class="card-badge">Stay Current</span>
+            <h3>Automatic Update Alerts</h3>
+            <p>When online, turnedoff checks this site's HTTPS <code>version.json</code> manifest and alerts you via an in-app popup and deduplicated notification whenever a newer release ships.</p>
+          </article>
+          <article class="card">
+            <span class="card-badge emerald">Privacy First</span>
+            <h3>100% On-Device Storage</h3>
+            <p>Your chat history, saved feeds, and search queries stay strictly inside private local storage with cloud backup disabled and zero analytics SDKs.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="security">
+      <div class="container">
+        <p class="section-label">Trust &amp; Verification</p>
+        <h2>Cryptographically verified &amp; hardened</h2>
+        <p class="section-intro">
+          Verify the downloaded APK before installing. This site runs strictly over HTTPS with a locked-down Content Security Policy and zero third-party scripts.
+        </p>
+
+        <div class="verify-box">
+          <h3>Release v1.0.0 · SHA-256 Checksum</h3>
+          <p id="release-notes-text">Initial release of turnedoff: offline-first AI news &amp; knowledge assistant with SQLite FTS5 RAG, Google MediaPipe GenAI on-device LLM support, HTTPS-only RSS background sync, Ask Now Fetch Later queue, Offline Reader, and automatic HTTPS update alerts.</p>
+          <div class="hash-row">
+            <code class="hash-code" id="sha256-value">5202e1595e542b0b35cdb135e5aa8786b98304ba02f75ff9ea729beff2a75b93</code>
+            <button type="button" class="copy-btn" id="copy-sha256">Copy SHA-256</button>
+          </div>
+          <p>
+            <strong>Security guarantees:</strong> HTTPS-only Android Network Security Config (cleartext HTTP blocked), XXE-hardened SAX XML parser, SSRF private-IP blocking on custom feeds &amp; redirects, and 4096-bit RSA APK Signature Scheme v2. Read <a href="https://github.com/sanplawir/turnedoff/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">SECURITY.md</a>.
+          </p>
+          <ul class="perm-list">
+            <li><strong>INTERNET</strong>Used strictly for HTTPS RSS sync, optional model downloads, and update checks.</li>
+            <li><strong>ACCESS_NETWORK_STATE</strong>Detects live Online / Wi-Fi / Offline status for instant UI and WorkManager triggers.</li>
+            <li><strong>POST_NOTIFICATIONS (Optional)</strong>Alerts you when queued offline questions are answered or a new version releases.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="container">
+        <p class="section-label">Quick Start</p>
+        <h2>Install on Android in 30 seconds</h2>
+        <div class="grid-3">
+          <article class="card">
+            <div class="step-num">1</div>
+            <h3>Download the APK</h3>
+            <p>Tap <a data-apk-download href="https://github.com/sanplawir/turnedoff/releases/download/v1.0.0/turnedoff-arm64.apk" download="turnedoff-arm64.apk" rel="noopener noreferrer">Download turnedoff APK</a>. The signed 11.3 MB file downloads directly to your device.</p>
+          </article>
+          <article class="card">
+            <div class="step-num">2</div>
+            <h3>Allow Install &amp; Open</h3>
+            <p>Open <code>turnedoff-arm64.apk</code> from your downloads. If prompted by Android, allow installing from your browser once and tap Install.</p>
+          </article>
+          <article class="card">
+            <div class="step-num">3</div>
+            <h3>Sync Once, Go Offline</h3>
+            <p>Tap <strong>Sync Recent News Now</strong> while connected to Wi-Fi or data. Turn on Airplane Mode and start asking questions offline!</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <span>turnedoff · Open-source offline-first AI for Android (MIT License)</span>
+      <span>
+        <a href="https://github.com/sanplawir/turnedoff" target="_blank" rel="noopener noreferrer">GitHub</a>
+        ·
+        <a href="https://github.com/sanplawir/turnedoff/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        ·
+        <a href="https://github.com/sanplawir/turnedoff/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security Policy</a>
+        ·
+        <a href="./version.json">version.json</a>
+      </span>
+    </div>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

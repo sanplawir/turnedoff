@@ -1,0 +1,8 @@
+{
+  "versionCode": 1,
+  "versionName": "1.0.0",
+  "releaseNotes": "Initial release of turnedoff: offline-first AI news & knowledge assistant with SQLite FTS5 RAG, Google MediaPipe GenAI on-device LLM support, HTTPS-only RSS background sync, Ask Now Fetch Later queue, Offline Reader, and automatic HTTPS update alerts.",
+  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.0.0/turnedoff-arm64.apk",
+  "siteUrl": "https://sanplawir.github.io/turnedoff/",
+  "sha256": "5202e1595e542b0b35cdb135e5aa8786b98304ba02f75ff9ea729beff2a75b93"
+}

@@ -1,0 +1,74 @@
+<p align="center">
+  <img src="docs/assets/logo-512.png" alt="turnedoff logo" width="112" height="112" />
+</p>
+
+<h1 align="center">turnedoff</h1>
+
+<p align="center">
+  <strong>Offline-first AI news &amp; knowledge assistant for Android.</strong><br/>
+  Sync recent news while online. Ask AI anything with zero internet connection.
+</p>
+
+<p align="center">
+  <a href="https://sanplawir.github.io/turnedoff/"><strong>Download Website</strong></a> ·
+  <a href="https://github.com/sanplawir/turnedoff/releases/download/v1.0.0/turnedoff-arm64.apk"><strong>Direct APK Download (v1.0.0 · 11.3 MB)</strong></a> ·
+  <a href="SECURITY.md"><strong>Security Policy</strong></a>
+</p>
+
+---
+
+## Key Features
+
+- **Smart Online Auto-Sync:** Automatically fetches clean article text over HTTPS via Android `WorkManager` from curated World, Tech, Science, Business, and Sports RSS/Atom feeds—plus custom HTTPS feeds—with Wi-Fi-only toggle, sync intervals (`2h`/`6h`/`12h`/`24h`/`Manual`), and auto-expiry (`7`/`14`/`30` days).
+- **True Offline AI Chat & Search (On-Device RAG):**
+  - Fast local **SQLite FTS5** search with BM25 + title + recency ranking.
+  - **Dual-Mode Offline Engine:** Works instantly out of the box with the built-in zero-download **Instant Offline RAG Engine**, and supports **Google MediaPipe GenAI (`LlmInference`)** on-device generative LLMs (download curated open-weight LiteRT `.task` models like Qwen 2.5 0.5B/1.5B over Wi-Fi, or import any local `.task`/`.bin` model).
+  - **Cited Sources & Anti-Hallucination:** Every answer links to the exact locally saved headline, source, and timestamp—and never makes up facts when no synced articles match.
+- **"Ask Now, Fetch Later" Queue:** Queue unanswered questions while offline; `WorkManager` automatically fetches fresh coverage when signal returns and notifies you.
+- **Ad-Free Offline Reader:** Tap any citation or cached article to read cleanly offline.
+- **Automatic In-App Update Alerts:** Checks [`https://sanplawir.github.io/turnedoff/version.json`](https://sanplawir.github.io/turnedoff/version.json) over HTTPS when online, showing an in-app popup and deduplicated Android notification linking directly to the latest verified release APK.
+
+## Optimization & Size Breakdown
+
+The signed release APK (`turnedoff-arm64.apk`) is optimized to **11.3 MB** (`11,849,033` bytes) with zero bloat:
+- R8 code minification + resource shrinking + resource optimization enabled.
+- Single `classes.dex` (`1.19 MB`) using native `SQLiteOpenHelper` + FTS5 and custom vector Compose icons (no heavy ORM or icon-pack bloat).
+- Single `arm64-v8a` ABI filter with compressed JNI packaging (`libllm_inference_engine_jni.so` compressed to `10.0 MB`).
+
+## Release Verification (v1.0.0)
+
+- **File:** `turnedoff-arm64.apk`
+- **SHA-256:** `5202e1595e542b0b35cdb135e5aa8786b98304ba02f75ff9ea729beff2a75b93`
+- **Signing:** 4096-bit RSA, APK Signature Scheme v2
+
+## Security & Privacy
+
+- `cleartextTrafficPermitted="false"` enforced in `network_security_config.xml`.
+- SSRF & protocol validation (`UrlSecurityValidator`) blocks `http://`, `file://`, loopback, and RFC 1918 private IPs on custom feeds, redirects, model downloads, and update manifests.
+- XXE-hardened SAX XML parser with empty `EntityResolver`.
+- `android:allowBackup="false"` and strict `data_extraction_rules.xml` keep chats and cached articles strictly on-device.
+- Hardened GitHub Pages download site with strict Content-Security-Policy (`default-src 'self'`, zero inline scripts, zero third-party trackers).
+
+## Building from Source
+
+Requirements: JDK 21, Android SDK (compileSdk 36, minSdk 26).
+
+```bash
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
+
+For a signed release build, create a local `keystore.properties` (excluded via `.gitignore`) with `storeFile`, `storePassword`, `keyAlias`, and `keyPassword`, then run:
+
+```bash
+./gradlew :app:assembleRelease
+```
+
+## Shipping Future Updates (Triggers In-App Update Popup & Notification)
+
+1. Increment `versionCode` and `versionName` in `app/build.gradle.kts`.
+2. Build and sign `turnedoff-arm64.apk`, upload it to a new GitHub Release tag (e.g. `v1.1.0`).
+3. Update `docs/version.json` with the new `versionCode`, `versionName`, `releaseNotes`, `downloadUrl`, and `sha256`, then push to `main`.
+
+## License
+
+MIT License — see [LICENSE](LICENSE).

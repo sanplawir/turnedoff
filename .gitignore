@@ -1,0 +1,25 @@
+# Signing & secrets — NEVER commit these!
+*.jks
+*.keystore
+*.p12
+*.pem
+keystore.properties
+local.properties
+.env
+.env.*
+
+# Gradle & Android build artifacts
+.gradle/
+build/
+app/build/
+captures/
+*.hprof
+
+# IDE files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Local release output staging (uploaded to GitHub Releases, not tracked in Git)
+release-out/

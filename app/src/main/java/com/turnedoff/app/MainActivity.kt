@@ -1,0 +1,357 @@
+package com.turnedoff.app
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.core.net.toUri
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.turnedoff.app.data.QueueStatus
+import com.turnedoff.app.ui.MainViewModel
+import com.turnedoff.app.ui.components.ChipModelIcon
+import com.turnedoff.app.ui.components.FeedWaveIcon
+import com.turnedoff.app.ui.components.QueueClockIcon
+import com.turnedoff.app.ui.components.SparkIcon
+import com.turnedoff.app.ui.components.StatusPill
+import com.turnedoff.app.ui.components.TurnedOffLogoMark
+import com.turnedoff.app.ui.screens.ArticleReaderDialog
+import com.turnedoff.app.ui.screens.AskScreen
+import com.turnedoff.app.ui.screens.FeedsScreen
+import com.turnedoff.app.ui.screens.ModelsSettingsScreen
+import com.turnedoff.app.ui.screens.QueueScreen
+import com.turnedoff.app.ui.theme.TurnedOffColors
+import com.turnedoff.app.ui.theme.TurnedOffTheme
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            TurnedOffTheme {
+                TurnedOffRoot()
+            }
+        }
+    }
+}
+
+@Composable
+private fun TurnedOffRoot(vm: MainViewModel = viewModel()) {
+    val state by vm.uiState.collectAsState()
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    val modelPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            vm.importLocalModel(uri)
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* optional notification permission */ }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    LaunchedEffect(state.statusBanner) {
+        val msg = state.statusBanner
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            vm.dismissBanner()
+        }
+    }
+
+    val pendingQueueCount = state.queuedQueries.count {
+        it.status == QueueStatus.PENDING || it.status == QueueStatus.FAILED
+    }
+
+    Scaffold(
+        containerColor = TurnedOffColors.Canvas,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        topBar = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(TurnedOffColors.Canvas)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TurnedOffLogoMark(size = 34.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "turnedoff",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TurnedOffColors.TextPrimary
+                    )
+                }
+
+                StatusPill(
+                    label = when {
+                        state.isSyncing -> "SYNCING"
+                        state.networkStatus.isOnline -> if (state.networkStatus.isWifi) "ONLINE · WI-FI" else "ONLINE"
+                        else -> "OFFLINE READY"
+                    },
+                    accent = when {
+                        state.isSyncing -> TurnedOffColors.Amber
+                        state.networkStatus.isOnline -> TurnedOffColors.Cyan
+                        else -> TurnedOffColors.Emerald
+                    },
+                    background = when {
+                        state.isSyncing -> TurnedOffColors.AmberDim
+                        state.networkStatus.isOnline -> TurnedOffColors.CyanDim
+                        else -> TurnedOffColors.EmeraldDim
+                    }
+                )
+            }
+        },
+        bottomBar = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(TurnedOffColors.Surface)
+                    .border(1.dp, TurnedOffColors.Border)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                NavTabItem(
+                    label = "Ask",
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    icon = { tint -> SparkIcon(tint) },
+                    modifier = Modifier.weight(1f)
+                )
+                NavTabItem(
+                    label = "Feeds",
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    icon = { tint -> FeedWaveIcon(tint) },
+                    modifier = Modifier.weight(1f)
+                )
+                NavTabItem(
+                    label = if (pendingQueueCount > 0) "Queue ($pendingQueueCount)" else "Queue",
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    icon = { tint -> QueueClockIcon(tint) },
+                    modifier = Modifier.weight(1f)
+                )
+                NavTabItem(
+                    label = "Models",
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    icon = { tint -> ChipModelIcon(tint) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            when (selectedTab) {
+                0 -> AskScreen(
+                    state = state,
+                    onSendQuestion = vm::askQuestion,
+                    onOpenCitation = vm::openArticleById,
+                    onQueueQuestion = vm::queueQuestionForNextSync,
+                    onSyncNow = vm::syncNow
+                )
+                1 -> FeedsScreen(
+                    state = state,
+                    onSyncNow = vm::syncNow,
+                    onToggleFeed = vm::toggleFeed,
+                    onAddCustomFeed = vm::addCustomFeed,
+                    onDeleteCustomFeed = vm::deleteCustomFeed,
+                    onCategoryFilterChange = vm::updateFeedCategoryFilter,
+                    onSearchArticlesChange = vm::updateArticleSearchQuery,
+                    onOpenArticle = vm::openArticle
+                )
+                2 -> QueueScreen(
+                    state = state,
+                    onQueueQuestion = vm::queueQuestionForNextSync,
+                    onFlushQueueNow = vm::flushQueueNow,
+                    onDeleteQueued = vm::deleteQueuedQuery,
+                    onOpenCitation = vm::openArticleById
+                )
+                3 -> ModelsSettingsScreen(
+                    state = state,
+                    onDownloadModel = vm::downloadCatalogModel,
+                    onCancelDownload = vm::cancelModelDownload,
+                    onImportLocalModelClick = {
+                        modelPickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onSelectModel = vm::selectActiveModel,
+                    onDeleteModel = vm::deleteInstalledModel,
+                    onWifiOnlyChanged = vm::setWifiOnlySync,
+                    onSyncIntervalChanged = vm::setAutoSyncIntervalHours,
+                    onRetentionDaysChanged = vm::setRetentionDays,
+                    onCheckForUpdates = { vm.checkForUpdates(manual = true) },
+                    onClearChat = vm::clearChatHistory,
+                    onClearArticles = vm::clearCachedArticles
+                )
+            }
+        }
+    }
+
+    state.readerArticle?.let { article ->
+        ArticleReaderDialog(
+            article = article,
+            isOnline = state.networkStatus.isOnline,
+            onDismiss = vm::closeReader
+        )
+    }
+
+    state.availableUpdate?.let { update ->
+        AlertDialog(
+            onDismissRequest = { vm.dismissUpdateDialog(rememberDismissal = true) },
+            containerColor = TurnedOffColors.Surface,
+            titleContentColor = TurnedOffColors.TextPrimary,
+            textContentColor = TurnedOffColors.TextSecondary,
+            title = {
+                Text("Update Available: v${update.versionName}")
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "A newer version of turnedoff is available (you have v${BuildConfig.VERSION_NAME}).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TurnedOffColors.TextPrimary
+                    )
+                    Text(
+                        text = update.releaseNotes,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TurnedOffColors.TextSecondary
+                    )
+                    if (update.sha256.isNotBlank()) {
+                        Text(
+                            text = "SHA-256: ${update.sha256.take(16)}...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TurnedOffColors.Emerald
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.dismissUpdateDialog(rememberDismissal = false)
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, update.downloadUrl.toUri()))
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = TurnedOffColors.Cyan,
+                        contentColor = TurnedOffColors.Canvas
+                    )
+                ) {
+                    Text("Download Update")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            vm.dismissUpdateDialog(rememberDismissal = false)
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, update.siteUrl.toUri()))
+                            }
+                        }
+                    ) {
+                        Text("Visit Site", color = TurnedOffColors.Cyan)
+                    }
+                    TextButton(onClick = { vm.dismissUpdateDialog(rememberDismissal = true) }) {
+                        Text("Later", color = TurnedOffColors.TextSecondary)
+                    }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun NavTabItem(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    icon: @Composable (androidx.compose.ui.graphics.Color) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tint = if (selected) TurnedOffColors.Cyan else TurnedOffColors.TextMuted
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) TurnedOffColors.CyanDim.copy(alpha = 0.55f) else TurnedOffColors.Surface)
+            .clickable(onClick = onClick)
+            .padding(vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        icon(tint)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint
+        )
+    }
+}

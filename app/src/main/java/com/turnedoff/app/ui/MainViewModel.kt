@@ -1,0 +1,550 @@
+package com.turnedoff.app.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.turnedoff.app.TurnedOffApp
+import com.turnedoff.app.ai.LocalRagSearchEngine
+import com.turnedoff.app.data.AppSettings
+import com.turnedoff.app.data.Article
+import com.turnedoff.app.data.ChatMessage
+import com.turnedoff.app.data.FeedCategory
+import com.turnedoff.app.data.FeedSource
+import com.turnedoff.app.data.InstalledModel
+import com.turnedoff.app.data.MessageRole
+import com.turnedoff.app.data.ModelCatalogItem
+import com.turnedoff.app.data.NetworkStatus
+import com.turnedoff.app.data.QueuedQuery
+import com.turnedoff.app.sync.NotificationHelper
+import com.turnedoff.app.sync.SyncScheduler
+import com.turnedoff.app.update.AppUpdateChecker
+import com.turnedoff.app.update.AppUpdateInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class MainUiState(
+    val messages: List<ChatMessage> = emptyList(),
+    val feeds: List<FeedSource> = emptyList(),
+    val articles: List<Article> = emptyList(),
+    val totalArticleCount: Int = 0,
+    val dbSizeBytes: Long = 0L,
+    val queuedQueries: List<QueuedQuery> = emptyList(),
+    val installedModels: List<InstalledModel> = emptyList(),
+    val catalogModels: List<ModelCatalogItem> = emptyList(),
+    val modelsSizeBytes: Long = 0L,
+    val settings: AppSettings = AppSettings(),
+    val networkStatus: NetworkStatus = NetworkStatus(),
+    val isSyncing: Boolean = false,
+    val syncProgressText: String = "",
+    val isThinking: Boolean = false,
+    val activeDownloadId: String? = null,
+    val downloadProgress: Float = 0f,
+    val downloadStatusText: String = "",
+    val readerArticle: Article? = null,
+    val selectedFeedCategory: FeedCategory? = null,
+    val articleSearchQuery: String = "",
+    val statusBanner: String? = null,
+    val availableUpdate: AppUpdateInfo? = null,
+    val isCheckingUpdate: Boolean = false
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as TurnedOffApp
+    private val db = app.database
+    private val prefs = app.preferences
+    private val ragEngine = app.ragEngine
+    private val llmEngine = app.llmEngine
+    private val modelManager = app.modelManager
+    private val syncRepository = app.syncRepository
+    private val updateChecker = app.updateChecker
+
+    private val _uiState = MutableStateFlow(MainUiState(catalogModels = modelManager.catalog))
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    private var downloadJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            prefs.settings.collect { settings ->
+                _uiState.update { it.copy(settings = settings) }
+            }
+        }
+        viewModelScope.launch {
+            app.connectivityObserver.status.collect { net ->
+                _uiState.update { it.copy(networkStatus = net) }
+                if (net.isOnline) {
+                    maybeCheckForUpdateAutomatically()
+                }
+            }
+        }
+        refreshAllState()
+    }
+
+    private fun maybeCheckForUpdateAutomatically() {
+        val now = System.currentTimeMillis()
+        val lastCheck = prefs.getLastUpdateCheckTimestamp()
+        if (now - lastCheck < UPDATE_CHECK_THROTTLE_MS) return
+        checkForUpdates(manual = false)
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (_uiState.value.isCheckingUpdate) return
+        if (!_uiState.value.networkStatus.isOnline) {
+            if (manual) showBanner("Connect to the internet to check for app updates.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingUpdate = true) }
+            val result = updateChecker.checkForUpdate()
+            prefs.setLastUpdateCheckTimestamp(System.currentTimeMillis())
+            _uiState.update { it.copy(isCheckingUpdate = false) }
+
+            if (result.isSuccess) {
+                val update = result.getOrNull()
+                if (update != null) {
+                    if (AppUpdateChecker.shouldNotifyForVersion(
+                            update.versionCode,
+                            prefs.getLastNotifiedUpdateVersionCode()
+                        )
+                    ) {
+                        NotificationHelper.notifyAppUpdateAvailable(app, update)
+                        prefs.setLastNotifiedUpdateVersionCode(update.versionCode)
+                    }
+                    if (AppUpdateChecker.shouldShowDialogForVersion(
+                            update.versionCode,
+                            prefs.getLastDismissedUpdateVersionCode(),
+                            forceManual = manual
+                        )
+                    ) {
+                        _uiState.update { it.copy(availableUpdate = update) }
+                    }
+                } else if (manual) {
+                    showBanner("You're on the latest version of turnedoff (v${com.turnedoff.app.BuildConfig.VERSION_NAME}).")
+                }
+            } else if (manual) {
+                showBanner("Unable to check for updates right now.")
+            }
+        }
+    }
+
+    fun dismissUpdateDialog(rememberDismissal: Boolean = true) {
+        val current = _uiState.value.availableUpdate
+        if (rememberDismissal && current != null) {
+            prefs.setLastDismissedUpdateVersionCode(current.versionCode)
+        }
+        _uiState.update { it.copy(availableUpdate = null) }
+    }
+
+    fun refreshAllState() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentSearch = _uiState.value.articleSearchQuery
+            val currentCategory = _uiState.value.selectedFeedCategory
+            val messages = db.getChatMessages()
+            val feeds = db.getAllFeeds()
+            val articles = loadArticlesFiltered(currentSearch, currentCategory)
+            val totalCount = db.getArticleCount()
+            val dbSize = db.getDatabaseSizeBytes()
+            val queue = db.getAllQueuedQueries()
+            val installedModels = modelManager.listInstalledModels()
+            val modelsSize = modelManager.totalModelsSizeBytes()
+
+            // Clear stale activeModelPath if model file was removed externally
+            val activePath = prefs.settings.value.activeModelPath
+            if (activePath != null && installedModels.none { it.filePath == activePath }) {
+                prefs.setActiveModel(null, null)
+            }
+
+            _uiState.update {
+                it.copy(
+                    messages = messages,
+                    feeds = feeds,
+                    articles = articles,
+                    totalArticleCount = totalCount,
+                    dbSizeBytes = dbSize,
+                    queuedQueries = queue,
+                    installedModels = installedModels,
+                    modelsSizeBytes = modelsSize
+                )
+            }
+        }
+    }
+
+    private fun loadArticlesFiltered(searchQuery: String, category: FeedCategory?): List<Article> {
+        return if (searchQuery.isBlank()) {
+            db.getRecentArticles(limit = 50, category = category)
+        } else {
+            val terms = LocalRagSearchEngine.extractSearchTerms(searchQuery)
+            val fts = LocalRagSearchEngine.buildFtsQuery(terms.ifEmpty { listOf(searchQuery.trim()) })
+            db.searchArticlesFts(fts, category = category, limit = 40).map { it.first }
+        }
+    }
+
+    fun askQuestion(rawQuestion: String) {
+        val question = rawQuestion.trim()
+        if (question.isEmpty() || _uiState.value.isThinking) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isThinking = true) }
+            try {
+                withContext(Dispatchers.IO) {
+                    db.insertChatMessage(
+                        ChatMessage(
+                            role = MessageRole.USER,
+                            content = question,
+                            timestamp = System.currentTimeMillis()
+                        )
+                    )
+                }
+                refreshMessagesOnly()
+
+                val response = withContext(Dispatchers.IO) {
+                    val retrieval = ragEngine.retrieve(question, limit = 5)
+                    val settings = prefs.settings.value
+                    llmEngine.answerWithRag(
+                        userQuery = question,
+                        retrieval = retrieval,
+                        totalCachedArticles = db.getArticleCount(),
+                        lastSyncTimestamp = settings.lastSyncTimestamp,
+                        activeModelPath = settings.activeModelPath,
+                        activeModelName = settings.activeModelName,
+                        maxTokens = settings.maxTokens
+                    )
+                }
+
+                withContext(Dispatchers.IO) {
+                    db.insertChatMessage(
+                        ChatMessage(
+                            role = MessageRole.ASSISTANT,
+                            content = response.answer,
+                            citations = response.citations,
+                            engineUsed = response.engineUsed,
+                            timestamp = System.currentTimeMillis(),
+                            canQueue = response.canQueue,
+                            queuedQuery = if (response.canQueue) question else null
+                        )
+                    )
+                }
+                refreshMessagesOnly()
+            } finally {
+                _uiState.update { it.copy(isThinking = false) }
+            }
+        }
+    }
+
+    private suspend fun refreshMessagesOnly() {
+        val msgs = withContext(Dispatchers.IO) { db.getChatMessages() }
+        _uiState.update { it.copy(messages = msgs) }
+    }
+
+    fun queueQuestionForNextSync(query: String) {
+        val cleaned = query.trim()
+        if (cleaned.isEmpty()) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            db.insertQueuedQuery(cleaned)
+            SyncScheduler.enqueueQueueFlushWhenOnline(app, prefs.settings.value.wifiOnlySync)
+            val updatedQueue = db.getAllQueuedQueries()
+            _uiState.update {
+                it.copy(
+                    queuedQueries = updatedQueue,
+                    statusBanner = "Queued \"$cleaned\" — will fetch automatically when online."
+                )
+            }
+        }
+    }
+
+    fun flushQueueNow() {
+        if (!_uiState.value.networkStatus.isOnline) {
+            showBanner("You are offline. Queued questions will sync automatically when you reconnect.")
+            return
+        }
+        if (_uiState.value.isSyncing) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncing = true, syncProgressText = "Answering queued questions...") }
+            val answered = syncRepository.flushQueuedQueries()
+            _uiState.update {
+                it.copy(
+                    isSyncing = false,
+                    syncProgressText = "",
+                    statusBanner = if (answered > 0) "Answered $answered queued question(s)." else "No pending queued questions."
+                )
+            }
+            refreshAllState()
+        }
+    }
+
+    fun deleteQueuedQuery(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.deleteQueuedQuery(id)
+            _uiState.update { it.copy(queuedQueries = db.getAllQueuedQueries()) }
+        }
+    }
+
+    fun syncNow() {
+        if (_uiState.value.isSyncing) return
+        val net = _uiState.value.networkStatus
+        if (!net.isOnline) {
+            showBanner("Offline mode active. Connect to Wi-Fi or data to refresh recent news.")
+            return
+        }
+        if (_uiState.value.settings.wifiOnlySync && !net.isWifi) {
+            showBanner("Wi-Fi-only sync is enabled. Connect to Wi-Fi or turn off the toggle in Settings.")
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncing = true, syncProgressText = "Starting secure HTTPS sync...") }
+            val stats = syncRepository.syncAllEnabledFeedsAndQueue { done, total, feedName ->
+                _uiState.update { it.copy(syncProgressText = "Syncing $done/$total: $feedName") }
+            }
+            val banner = when {
+                stats.errorSummary != null -> "Sync failed: ${stats.errorSummary}"
+                else -> buildString {
+                    append("Synced ${stats.feedsSucceeded}/${stats.feedsAttempted} feeds (+${stats.newArticlesSaved} new)")
+                    if (stats.queuedAnswered > 0) append(" · ${stats.queuedAnswered} queued answered")
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isSyncing = false,
+                    syncProgressText = "",
+                    statusBanner = banner
+                )
+            }
+            refreshAllState()
+        }
+    }
+
+    fun toggleFeed(feedId: Long, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.setFeedEnabled(feedId, enabled)
+            _uiState.update { it.copy(feeds = db.getAllFeeds()) }
+        }
+    }
+
+    fun addCustomFeed(name: String, url: String, category: FeedCategory, onResult: (String?) -> Unit) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncing = true, syncProgressText = "Validating HTTPS RSS feed...") }
+            val result = syncRepository.testAndAddCustomFeed(name, url, category)
+            _uiState.update { it.copy(isSyncing = false, syncProgressText = "") }
+            if (result.isSuccess) {
+                val count = result.getOrDefault(0)
+                showBanner("Added feed \"$name\" (+$count articles cached).")
+                refreshAllState()
+                onResult(null)
+            } else {
+                onResult(result.exceptionOrNull()?.message ?: "Could not add feed.")
+            }
+        }
+    }
+
+    fun deleteCustomFeed(feedId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.deleteCustomFeed(feedId)
+            _uiState.update { it.copy(feeds = db.getAllFeeds(), statusBanner = "Removed custom feed.") }
+        }
+    }
+
+    fun updateFeedCategoryFilter(category: FeedCategory?) {
+        _uiState.update { it.copy(selectedFeedCategory = category) }
+        refreshArticlesOnly()
+    }
+
+    fun updateArticleSearchQuery(query: String) {
+        _uiState.update { it.copy(articleSearchQuery = query) }
+        refreshArticlesOnly()
+    }
+
+    private fun refreshArticlesOnly() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val state = _uiState.value
+            val articles = loadArticlesFiltered(state.articleSearchQuery, state.selectedFeedCategory)
+            _uiState.update { it.copy(articles = articles) }
+        }
+    }
+
+    fun openArticleById(articleId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val article = db.getArticleById(articleId)
+            if (article != null) {
+                _uiState.update { it.copy(readerArticle = article) }
+            } else {
+                showBanner("Article was pruned from local cache.")
+            }
+        }
+    }
+
+    fun openArticle(article: Article) {
+        _uiState.update { it.copy(readerArticle = article) }
+    }
+
+    fun closeReader() {
+        _uiState.update { it.copy(readerArticle = null) }
+    }
+
+    // --- Model Manager ---
+
+    fun downloadCatalogModel(item: ModelCatalogItem) {
+        if (!_uiState.value.networkStatus.isOnline) {
+            showBanner("Connect to Wi-Fi to download an on-device LLM model.")
+            return
+        }
+        if (_uiState.value.activeDownloadId != null) return
+
+        downloadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    activeDownloadId = item.id,
+                    downloadProgress = 0f,
+                    downloadStatusText = "Starting ${item.name}..."
+                )
+            }
+            val result = modelManager.downloadCatalogModel(item) { read, total ->
+                val pct = if (total > 0L) (read.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                val progressLabel = if (total > 0L) {
+                    "${com.turnedoff.app.ai.ModelManager.formatBytes(read)} / ${com.turnedoff.app.ai.ModelManager.formatBytes(total)}"
+                } else {
+                    com.turnedoff.app.ai.ModelManager.formatBytes(read)
+                }
+                _uiState.update {
+                    it.copy(downloadProgress = pct, downloadStatusText = "Downloading ${item.name}: $progressLabel")
+                }
+            }
+
+            _uiState.update { it.copy(activeDownloadId = null, downloadProgress = 0f, downloadStatusText = "") }
+            if (result.isSuccess) {
+                val installed = result.getOrThrow()
+                prefs.setActiveModel(installed.filePath, installed.name)
+                showBanner("${installed.name} ready for 100% offline inference!")
+                refreshAllState()
+            } else {
+                showBanner("Model download failed: ${result.exceptionOrNull()?.message ?: "Error"}")
+            }
+        }
+    }
+
+    fun cancelModelDownload() {
+        downloadJob?.cancel()
+        downloadJob = null
+        _uiState.update {
+            it.copy(
+                activeDownloadId = null,
+                downloadProgress = 0f,
+                downloadStatusText = "",
+                statusBanner = "Model download cancelled."
+            )
+        }
+    }
+
+    fun importLocalModel(uri: Uri) {
+        if (_uiState.value.activeDownloadId != null) return
+        downloadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    activeDownloadId = "import",
+                    downloadProgress = 0f,
+                    downloadStatusText = "Importing local model file..."
+                )
+            }
+            val result = modelManager.importLocalModel(uri) { copied, total ->
+                val pct = if (total > 0L) (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                _uiState.update {
+                    it.copy(
+                        downloadProgress = pct,
+                        downloadStatusText = "Importing: ${com.turnedoff.app.ai.ModelManager.formatBytes(copied)}"
+                    )
+                }
+            }
+            _uiState.update { it.copy(activeDownloadId = null, downloadProgress = 0f, downloadStatusText = "") }
+            if (result.isSuccess) {
+                val installed = result.getOrThrow()
+                prefs.setActiveModel(installed.filePath, installed.name)
+                showBanner("Imported ${installed.name} for offline AI.")
+                refreshAllState()
+            } else {
+                showBanner(result.exceptionOrNull()?.message ?: "Model import failed.")
+            }
+        }
+    }
+
+    fun selectActiveModel(model: InstalledModel?) {
+        viewModelScope.launch {
+            llmEngine.release()
+            prefs.setActiveModel(model?.filePath, model?.name)
+            showBanner(
+                if (model != null) "Active AI engine: ${model.name}"
+                else "Switched to Instant Offline RAG Engine (0 MB RAM overhead)"
+            )
+        }
+    }
+
+    fun deleteInstalledModel(model: InstalledModel) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (prefs.settings.value.activeModelPath == model.filePath) {
+                llmEngine.release()
+                prefs.setActiveModel(null, null)
+            }
+            modelManager.deleteModel(model.filePath)
+            showBanner("Deleted ${model.name}.")
+            refreshAllState()
+        }
+    }
+
+    // --- Settings ---
+
+    fun setWifiOnlySync(enabled: Boolean) {
+        prefs.setWifiOnlySync(enabled)
+        SyncScheduler.schedulePeriodicSync(app, prefs.settings.value.autoSyncIntervalHours, enabled)
+    }
+
+    fun setAutoSyncIntervalHours(hours: Int) {
+        prefs.setAutoSyncIntervalHours(hours)
+        SyncScheduler.schedulePeriodicSync(app, hours, prefs.settings.value.wifiOnlySync)
+    }
+
+    fun setRetentionDays(days: Int) {
+        prefs.setRetentionDays(days)
+        viewModelScope.launch(Dispatchers.IO) {
+            db.pruneExpiredArticles(days)
+            refreshAllState()
+        }
+    }
+
+    fun clearChatHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.clearChatHistory()
+            refreshMessagesOnly()
+            showBanner("Local chat history cleared.")
+        }
+    }
+
+    fun clearCachedArticles() {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.clearAllArticles()
+            prefs.setLastSyncTimestamp(0L)
+            refreshAllState()
+            showBanner("Cached offline articles cleared.")
+        }
+    }
+
+    fun dismissBanner() {
+        _uiState.update { it.copy(statusBanner = null) }
+    }
+
+    private fun showBanner(msg: String) {
+        _uiState.update { it.copy(statusBanner = msg) }
+    }
+
+    companion object {
+        private const val UPDATE_CHECK_THROTTLE_MS = 6L * 60L * 60L * 1000L // 6 hours
+    }
+}
