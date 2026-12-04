@@ -68,17 +68,19 @@ import com.turnedoff.app.ui.theme.TurnedOffTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        runCatching { enableEdgeToEdge() }
+        val turnedOffApp = application as TurnedOffApp
         setContent {
             TurnedOffTheme {
-                TurnedOffRoot()
+                val vm: MainViewModel = viewModel(factory = MainViewModel.factory(turnedOffApp))
+                TurnedOffRoot(vm = vm)
             }
         }
     }
 }
 
 @Composable
-private fun TurnedOffRoot(vm: MainViewModel = viewModel()) {
+private fun TurnedOffRoot(vm: MainViewModel) {
     val state by vm.uiState.collectAsState()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -103,7 +105,9 @@ private fun TurnedOffRoot(vm: MainViewModel = viewModel()) {
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                runCatching {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
             }
         }
     }

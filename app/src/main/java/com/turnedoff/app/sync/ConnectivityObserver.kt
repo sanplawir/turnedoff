@@ -11,8 +11,8 @@ import kotlinx.coroutines.flow.asStateFlow
 
 class ConnectivityObserver(context: Context) {
 
-    private val connectivityManager =
-        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val connectivityManager: ConnectivityManager? =
+        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
     private val _status = MutableStateFlow(currentNetworkStatus())
     val status: StateFlow<NetworkStatus> = _status.asStateFlow()
@@ -33,21 +33,22 @@ class ConnectivityObserver(context: Context) {
 
     init {
         runCatching {
-            connectivityManager.registerDefaultNetworkCallback(callback)
+            connectivityManager?.registerDefaultNetworkCallback(callback)
         }
     }
 
-    fun currentNetworkStatus(): NetworkStatus {
-        val activeNetwork = connectivityManager.activeNetwork ?: return NetworkStatus(false, false)
-        val caps = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return NetworkStatus(false, false)
+    fun currentNetworkStatus(): NetworkStatus = runCatching {
+        val cm = connectivityManager ?: return@runCatching NetworkStatus(false, false)
+        val activeNetwork = cm.activeNetwork ?: return@runCatching NetworkStatus(false, false)
+        val caps = cm.getNetworkCapabilities(activeNetwork) ?: return@runCatching NetworkStatus(false, false)
         val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-        return NetworkStatus(isOnline = hasInternet, isWifi = isWifi)
-    }
+        NetworkStatus(isOnline = hasInternet, isWifi = isWifi)
+    }.getOrDefault(NetworkStatus(false, false))
 
     fun unregister() {
-        runCatching { connectivityManager.unregisterNetworkCallback(callback) }
+        runCatching { connectivityManager?.unregisterNetworkCallback(callback) }
     }
 }

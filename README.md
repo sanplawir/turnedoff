@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://sanplawir.github.io/turnedoff/"><strong>Download Website</strong></a> ·
-  <a href="https://github.com/sanplawir/turnedoff/releases/download/v1.0.0/turnedoff-arm64.apk"><strong>Direct APK Download (v1.0.0 · 11.3 MB)</strong></a> ·
+  <a href="https://github.com/sanplawir/turnedoff/releases/download/v1.0.1/turnedoff-arm64.apk"><strong>Direct APK Download (v1.0.1 · 11.6 MB)</strong></a> ·
   <a href="SECURITY.md"><strong>Security Policy</strong></a>
 </p>
 
@@ -30,16 +30,16 @@
 
 ## Optimization & Size Breakdown
 
-The signed release APK (`turnedoff-arm64.apk`) is optimized to **11.3 MB** (`11,849,033` bytes) with zero bloat:
+The signed release APK (`turnedoff-arm64.apk`) is optimized to **11.6 MB** (`12,147,213` bytes) with zero bloat:
 - R8 code minification + resource shrinking + resource optimization enabled.
 - Single `classes.dex` (`1.19 MB`) using native `SQLiteOpenHelper` + FTS5 and custom vector Compose icons (no heavy ORM or icon-pack bloat).
 - Single `arm64-v8a` ABI filter with compressed JNI packaging (`libllm_inference_engine_jni.so` compressed to `10.0 MB`).
 
-## Release Verification (v1.0.0)
+## Release Verification (v1.0.1)
 
 - **File:** `turnedoff-arm64.apk`
-- **SHA-256:** `5202e1595e542b0b35cdb135e5aa8786b98304ba02f75ff9ea729beff2a75b93`
-- **Signing:** 4096-bit RSA, APK Signature Scheme v2
+- **SHA-256:** `9720a80f68bf78273c84b97e2a352d72df6c4e5aae2d70435ea081ded63ca887`
+- **Signing:** 4096-bit RSA, APK Signature Scheme v2 + v3
 
 ## Security & Privacy
 

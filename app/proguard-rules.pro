@@ -1,8 +1,26 @@
 # turnedoff R8 / ProGuard optimization rules
 
+# Keep application entrypoints, WorkManager workers, and ViewModel explicitly
+-keep class com.turnedoff.app.TurnedOffApp { *; }
+-keep class com.turnedoff.app.MainActivity { *; }
+-keep class com.turnedoff.app.ui.MainViewModel { *; }
+-keep class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep class * extends androidx.startup.Initializer {
+    public <init>();
+}
+-keep class * extends androidx.lifecycle.ViewModel {
+    public <init>(...);
+}
+
 # Keep MediaPipe GenAI JNI bridge and native options classes
 -keep class com.google.mediapipe.** { *; }
 -dontwarn com.google.mediapipe.**
+
+# Keep Kotlin Coroutines Main dispatcher service cleanly
+-keep class kotlinx.coroutines.android.AndroidDispatcherFactory { *; }
+-keep class kotlinx.coroutines.android.AndroidExceptionPreHandler { *; }
 
 # Keep OkHttp / Okio internal platform lookups cleanly
 -dontwarn okhttp3.**

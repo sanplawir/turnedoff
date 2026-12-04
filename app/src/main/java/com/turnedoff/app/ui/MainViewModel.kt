@@ -1,8 +1,8 @@
 package com.turnedoff.app.ui
 
-import android.app.Application
 import android.net.Uri
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.turnedoff.app.TurnedOffApp
 import com.turnedoff.app.ai.LocalRagSearchEngine
@@ -55,9 +55,8 @@ data class MainUiState(
     val isCheckingUpdate: Boolean = false
 )
 
-class MainViewModel(application: Application) : AndroidViewModel(application) {
+class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
 
-    private val app = application as TurnedOffApp
     private val db = app.database
     private val prefs = app.preferences
     private val ragEngine = app.ragEngine
@@ -145,34 +144,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAllState() {
         viewModelScope.launch(Dispatchers.IO) {
-            val currentSearch = _uiState.value.articleSearchQuery
-            val currentCategory = _uiState.value.selectedFeedCategory
-            val messages = db.getChatMessages()
-            val feeds = db.getAllFeeds()
-            val articles = loadArticlesFiltered(currentSearch, currentCategory)
-            val totalCount = db.getArticleCount()
-            val dbSize = db.getDatabaseSizeBytes()
-            val queue = db.getAllQueuedQueries()
-            val installedModels = modelManager.listInstalledModels()
-            val modelsSize = modelManager.totalModelsSizeBytes()
+            runCatching {
+                val currentSearch = _uiState.value.articleSearchQuery
+                val currentCategory = _uiState.value.selectedFeedCategory
+                val messages = db.getChatMessages()
+                val feeds = db.getAllFeeds()
+                val articles = loadArticlesFiltered(currentSearch, currentCategory)
+                val totalCount = db.getArticleCount()
+                val dbSize = db.getDatabaseSizeBytes()
+                val queue = db.getAllQueuedQueries()
+                val installedModels = modelManager.listInstalledModels()
+                val modelsSize = modelManager.totalModelsSizeBytes()
 
-            // Clear stale activeModelPath if model file was removed externally
-            val activePath = prefs.settings.value.activeModelPath
-            if (activePath != null && installedModels.none { it.filePath == activePath }) {
-                prefs.setActiveModel(null, null)
-            }
+                // Clear stale activeModelPath if model file was removed externally
+                val activePath = prefs.settings.value.activeModelPath
+                if (activePath != null && installedModels.none { it.filePath == activePath }) {
+                    prefs.setActiveModel(null, null)
+                }
 
-            _uiState.update {
-                it.copy(
-                    messages = messages,
-                    feeds = feeds,
-                    articles = articles,
-                    totalArticleCount = totalCount,
-                    dbSizeBytes = dbSize,
-                    queuedQueries = queue,
-                    installedModels = installedModels,
-                    modelsSizeBytes = modelsSize
-                )
+                _uiState.update {
+                    it.copy(
+                        messages = messages,
+                        feeds = feeds,
+                        articles = articles,
+                        totalArticleCount = totalCount,
+                        dbSizeBytes = dbSize,
+                        queuedQueries = queue,
+                        installedModels = installedModels,
+                        modelsSizeBytes = modelsSize
+                    )
+                }
             }
         }
     }
@@ -546,5 +547,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val UPDATE_CHECK_THROTTLE_MS = 6L * 60L * 60L * 1000L // 6 hours
+
+        fun factory(app: TurnedOffApp): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return MainViewModel(app) as T
+            }
+        }
     }
 }

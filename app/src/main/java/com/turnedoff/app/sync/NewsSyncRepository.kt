@@ -33,12 +33,14 @@ class NewsSyncRepository(
     private val llmEngine: OnDeviceLlmEngine
 ) {
 
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
     suspend fun syncAllEnabledFeedsAndQueue(
         onProgress: ((completed: Int, total: Int, currentFeed: String) -> Unit)? = null
