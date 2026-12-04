@@ -1,5 +1,11 @@
 package com.turnedoff.app.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,8 +19,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -25,6 +33,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.turnedoff.app.ui.theme.TurnedOffColors
+import com.turnedoff.app.voice.JarvisMode
+import kotlin.math.abs
+import kotlin.math.sin
 
 @Composable
 fun TurnedOffLogoMark(
@@ -222,3 +233,173 @@ fun SendArrowIcon(tint: Color, modifier: Modifier = Modifier.size(20.dp)) {
         drawPath(path, color = tint)
     }
 }
+
+@Composable
+fun MicIcon(tint: Color, modifier: Modifier = Modifier.size(20.dp)) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = w * 0.1f
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.34f, h * 0.12f),
+            size = Size(w * 0.32f, h * 0.44f),
+            cornerRadius = CornerRadius(w * 0.16f)
+        )
+        drawArc(
+            color = tint,
+            startAngle = 0f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(w * 0.22f, h * 0.28f),
+            size = Size(w * 0.56f, h * 0.44f),
+            style = Stroke(width = sw, cap = StrokeCap.Round)
+        )
+        drawLine(tint, Offset(w * 0.5f, h * 0.72f), Offset(w * 0.5f, h * 0.88f), sw, StrokeCap.Round)
+        drawLine(tint, Offset(w * 0.34f, h * 0.88f), Offset(w * 0.66f, h * 0.88f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun RobotFaceIcon(tint: Color, modifier: Modifier = Modifier.size(20.dp)) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = w * 0.095f
+        drawLine(tint, Offset(w * 0.5f, h * 0.12f), Offset(w * 0.5f, h * 0.26f), sw, StrokeCap.Round)
+        drawCircle(tint, radius = w * 0.06f, center = Offset(w * 0.5f, h * 0.12f))
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.16f, h * 0.26f),
+            size = Size(w * 0.68f, h * 0.56f),
+            cornerRadius = CornerRadius(w * 0.16f),
+            style = Stroke(width = sw)
+        )
+        drawCircle(tint, radius = w * 0.07f, center = Offset(w * 0.37f, h * 0.49f))
+        drawCircle(tint, radius = w * 0.07f, center = Offset(w * 0.63f, h * 0.49f))
+        drawLine(tint, Offset(w * 0.35f, h * 0.67f), Offset(w * 0.65f, h * 0.67f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun JarvisRobotOrbCompose(
+    mode: JarvisMode,
+    modifier: Modifier = Modifier,
+    size: Dp = 64.dp
+) {
+    val transition = rememberInfiniteTransition(label = "jarvis_orb")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (Math.PI * 2.0).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "jarvis_phase"
+    )
+
+    val accent = when (mode) {
+        JarvisMode.SPEAKING -> TurnedOffColors.Emerald
+        JarvisMode.THINKING -> TurnedOffColors.Amber
+        JarvisMode.COMMAND_LISTENING, JarvisMode.WAKE_LISTENING -> TurnedOffColors.Cyan
+        JarvisMode.IDLE -> TurnedOffColors.Cyan.copy(alpha = 0.7f)
+    }
+
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val s = minOf(w, h)
+        val cx = w / 2f
+        val cy = h / 2f
+        val pulse = (sin(phase.toDouble()).toFloat() + 1f) * 0.5f
+
+        val isActive = mode != JarvisMode.IDLE
+        if (isActive) {
+            drawCircle(
+                color = accent.copy(alpha = 0.22f + pulse * 0.25f),
+                radius = s * (0.45f + pulse * 0.04f),
+                center = Offset(cx, cy),
+                style = Stroke(width = s * 0.045f)
+            )
+        }
+
+        val coreR = s * 0.41f
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF14213D), Color(0xFF0B1020)),
+                center = Offset(cx, cy),
+                radius = coreR
+            ),
+            radius = coreR,
+            center = Offset(cx, cy)
+        )
+        drawCircle(
+            color = accent,
+            radius = coreR,
+            center = Offset(cx, cy),
+            style = Stroke(width = s * 0.042f)
+        )
+
+        // Antenna
+        drawLine(accent, Offset(cx, cy - s * 0.24f), Offset(cx, cy - s * 0.16f), s * 0.03f, StrokeCap.Round)
+        drawCircle(accent, radius = s * 0.028f, center = Offset(cx, cy - s * 0.255f))
+
+        // Robot Head
+        val headW = s * 0.44f
+        val headH = s * 0.34f
+        val left = cx - headW / 2f
+        val top = cy - headH / 2f + s * 0.03f
+        drawRoundRect(
+            color = Color(0xFF16233E),
+            topLeft = Offset(left, top),
+            size = Size(headW, headH),
+            cornerRadius = CornerRadius(s * 0.1f)
+        )
+        drawRoundRect(
+            color = accent,
+            topLeft = Offset(left, top),
+            size = Size(headW, headH),
+            cornerRadius = CornerRadius(s * 0.1f),
+            style = Stroke(width = s * 0.028f)
+        )
+
+        // Blinking visor eyes
+        val eyeY = top + headH * 0.38f
+        val eyeOffset = headW * 0.22f
+        val blink = if (phase > 5.95f) 0.25f else 1f
+        val eyeR = s * 0.04f
+        drawOval(
+            color = accent,
+            topLeft = Offset(cx - eyeOffset - eyeR, eyeY - eyeR * blink),
+            size = Size(eyeR * 2f, eyeR * 2f * blink)
+        )
+        drawOval(
+            color = accent,
+            topLeft = Offset(cx + eyeOffset - eyeR, eyeY - eyeR * blink),
+            size = Size(eyeR * 2f, eyeR * 2f * blink)
+        )
+
+        // Animated voice mouth equalizer bars
+        val mouthY = top + headH * 0.74f
+        val barW = s * 0.026f
+        val spacing = s * 0.048f
+        val startX = cx - 2f * spacing
+        for (i in 0 until 5) {
+            val amp = when (mode) {
+                JarvisMode.SPEAKING -> 0.35f + 0.65f * abs(sin(phase * 2.5 + i * 1.1)).toFloat()
+                JarvisMode.COMMAND_LISTENING -> 0.28f + 0.45f * abs(sin(phase * 1.6 + i * 0.9)).toFloat()
+                JarvisMode.THINKING -> 0.25f + 0.35f * abs(sin(phase * 2.0 + i * 0.7)).toFloat()
+                else -> 0.18f
+            }
+            val halfH = s * 0.052f * amp
+            val bx = startX + i * spacing
+            drawRoundRect(
+                color = accent,
+                topLeft = Offset(bx - barW / 2f, mouthY - halfH),
+                size = Size(barW, halfH * 2f),
+                cornerRadius = CornerRadius(barW)
+            )
+        }
+    }
+}
+

@@ -82,7 +82,9 @@ data class AppSettings(
     val lastSyncTimestamp: Long = 0L,
     val activeModelPath: String? = null,
     val activeModelName: String? = null,
-    val maxTokens: Int = 512
+    val maxTokens: Int = 512,
+    val jarvisBackgroundEnabled: Boolean = false,
+    val jarvisAutoSpeak: Boolean = true
 )
 
 data class SyncStats(

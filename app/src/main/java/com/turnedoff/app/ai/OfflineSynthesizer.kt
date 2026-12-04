@@ -10,7 +10,8 @@ data class SynthesisResponse(
     val answer: String,
     val citations: List<Citation>,
     val engineUsed: String,
-    val canQueue: Boolean
+    val canQueue: Boolean,
+    val spokenSummary: String = ""
 )
 
 object OfflineSynthesizer {
@@ -24,21 +25,24 @@ object OfflineSynthesizer {
         lastSyncTimestamp: Long
     ): SynthesisResponse {
         if (totalCachedArticles == 0) {
+            val text = "Your offline knowledge vault is empty right now. Connect to Wi-Fi or mobile data and tap Sync Now in the Feeds tab—or queue this question below so JARVIS fetches the answer automatically when you reconnect."
             return SynthesisResponse(
-                answer = "Your offline knowledge base is empty right now. Connect to Wi-Fi or mobile data and tap Sync Now in the Feeds tab—or queue this question below so turnedoff fetches the answer automatically when you reconnect.",
+                answer = text,
                 citations = emptyList(),
-                engineUsed = "Offline RAG Engine",
-                canQueue = true
+                engineUsed = "JARVIS Offline RAG",
+                canQueue = true,
+                spokenSummary = "Your offline news vault is empty. Tap Sync Now when online, or queue this question for next sync."
             )
         }
 
         if (!retrieval.hasStrongMatch || retrieval.scoredArticles.isEmpty()) {
             val syncLabel = formatRelativeFreshness(lastSyncTimestamp)
             return SynthesisResponse(
-                answer = "I searched $totalCachedArticles locally cached articles ($syncLabel), and none directly cover \"$userQuery\".\n\nTo avoid guessing or making facts up, I won't invent an answer. Tap Queue for Next Sync below and I'll automatically gather fresh coverage the moment you go back online.",
+                answer = "I searched $totalCachedArticles locally cached articles ($syncLabel), and none directly cover \"$userQuery\".\n\nTo prevent hallucinations, I won't guess about live or recent events. Tap Queue for Next Sync below and I'll gather fresh coverage automatically the moment you go back online.",
                 citations = emptyList(),
-                engineUsed = "Offline RAG Engine",
-                canQueue = true
+                engineUsed = "JARVIS Offline RAG",
+                canQueue = true,
+                spokenSummary = "I don't have synced articles about $userQuery yet. To avoid guessing, I can queue this for your next sync."
             )
         }
 
@@ -84,11 +88,21 @@ object OfflineSynthesizer {
             sb.append("Knowledge snapshot: ${formatRelativeFreshness(lastSyncTimestamp)}. Tap any citation below to read the full article offline.")
         }
 
+        val spoken = buildString {
+            append(header)
+            topArticles.take(2).forEach { art ->
+                append(" ")
+                append(art.title)
+                append(".")
+            }
+        }.take(380)
+
         return SynthesisResponse(
             answer = sb.toString().trim(),
             citations = citations,
-            engineUsed = "Offline RAG Engine",
-            canQueue = false
+            engineUsed = "JARVIS Offline RAG",
+            canQueue = false,
+            spokenSummary = spoken
         )
     }
 

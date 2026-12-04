@@ -22,7 +22,9 @@ class AppPreferences(context: Context) {
         lastSyncTimestamp = prefs.getLong(KEY_LAST_SYNC, 0L),
         activeModelPath = prefs.getString(KEY_ACTIVE_MODEL_PATH, null),
         activeModelName = prefs.getString(KEY_ACTIVE_MODEL_NAME, null),
-        maxTokens = prefs.getInt(KEY_MAX_TOKENS, 512)
+        maxTokens = prefs.getInt(KEY_MAX_TOKENS, 512),
+        jarvisBackgroundEnabled = prefs.getBoolean(KEY_JARVIS_BG_ENABLED, false),
+        jarvisAutoSpeak = prefs.getBoolean(KEY_JARVIS_AUTO_SPEAK, true)
     )
 
     fun setWifiOnlySync(enabled: Boolean) {
@@ -76,6 +78,16 @@ class AppPreferences(context: Context) {
         prefs.edit { putLong(KEY_LAST_UPDATE_CHECK, timestamp) }
     }
 
+    fun setJarvisBackgroundEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_JARVIS_BG_ENABLED, enabled) }
+        _settings.value = loadSettings()
+    }
+
+    fun setJarvisAutoSpeak(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_JARVIS_AUTO_SPEAK, enabled) }
+        _settings.value = loadSettings()
+    }
+
     companion object {
         private const val PREFS_NAME = "turnedoff_prefs"
         private const val KEY_WIFI_ONLY = "wifi_only_sync"
@@ -88,5 +100,7 @@ class AppPreferences(context: Context) {
         private const val KEY_LAST_NOTIFIED_UPDATE = "last_notified_update_vc"
         private const val KEY_LAST_DISMISSED_UPDATE = "last_dismissed_update_vc"
         private const val KEY_LAST_UPDATE_CHECK = "last_update_check_ts"
+        private const val KEY_JARVIS_BG_ENABLED = "jarvis_bg_enabled"
+        private const val KEY_JARVIS_AUTO_SPEAK = "jarvis_auto_speak"
     }
 }

@@ -5,7 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import androidx.core.net.toUri
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -36,10 +36,12 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -48,18 +50,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.turnedoff.app.data.QueueStatus
 import com.turnedoff.app.ui.MainViewModel
 import com.turnedoff.app.ui.components.ChipModelIcon
 import com.turnedoff.app.ui.components.FeedWaveIcon
 import com.turnedoff.app.ui.components.QueueClockIcon
+import com.turnedoff.app.ui.components.RobotFaceIcon
 import com.turnedoff.app.ui.components.SparkIcon
 import com.turnedoff.app.ui.components.StatusPill
 import com.turnedoff.app.ui.components.TurnedOffLogoMark
 import com.turnedoff.app.ui.screens.ArticleReaderDialog
 import com.turnedoff.app.ui.screens.AskScreen
 import com.turnedoff.app.ui.screens.FeedsScreen
+import com.turnedoff.app.ui.screens.JarvisGuideScreen
 import com.turnedoff.app.ui.screens.ModelsSettingsScreen
 import com.turnedoff.app.ui.screens.QueueScreen
 import com.turnedoff.app.ui.theme.TurnedOffColors
@@ -85,6 +93,39 @@ private fun TurnedOffRoot(vm: MainViewModel) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    fun checkMic(): Boolean = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.RECORD_AUDIO
+    ) == PackageManager.PERMISSION_GRANTED
+
+    fun checkOverlay(): Boolean = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+
+    fun checkNotif(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    } else true
+
+    var hasMicPermission by remember { mutableStateOf(checkMic()) }
+    var hasOverlayPermission by remember { mutableStateOf(checkOverlay()) }
+    var hasNotificationPermission by remember { mutableStateOf(checkNotif()) }
+    var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasMicPermission = checkMic()
+                hasOverlayPermission = checkOverlay()
+                hasNotificationPermission = checkNotif()
+                vm.refreshAllState()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val modelPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -96,18 +137,44 @@ private fun TurnedOffRoot(vm: MainViewModel) {
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { /* optional notification permission */ }
+    ) { granted ->
+        hasNotificationPermission = granted || checkNotif()
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMicPermission = granted || checkMic()
+        if (granted) {
+            pendingMicAction?.invoke()
+        }
+        pendingMicAction = null
+    }
+
+    fun requestMicThen(onGranted: () -> Unit) {
+        if (checkMic()) {
+            hasMicPermission = true
+            onGranted()
+        } else {
+            pendingMicAction = onGranted
+            runCatching { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+        }
+    }
+
+    fun openOverlaySettings() {
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                "package:${context.packageName}".toUri()
+            )
+            context.startActivity(intent)
+        }
+    }
 
     LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                runCatching {
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !checkNotif()) {
+            runCatching {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
     }
@@ -149,16 +216,19 @@ private fun TurnedOffRoot(vm: MainViewModel) {
 
                 StatusPill(
                     label = when {
+                        state.jarvisVoiceState.isBackgroundRunning -> "JARVIS ON"
                         state.isSyncing -> "SYNCING"
                         state.networkStatus.isOnline -> if (state.networkStatus.isWifi) "ONLINE · WI-FI" else "ONLINE"
                         else -> "OFFLINE READY"
                     },
                     accent = when {
+                        state.jarvisVoiceState.isBackgroundRunning -> TurnedOffColors.Emerald
                         state.isSyncing -> TurnedOffColors.Amber
                         state.networkStatus.isOnline -> TurnedOffColors.Cyan
                         else -> TurnedOffColors.Emerald
                     },
                     background = when {
+                        state.jarvisVoiceState.isBackgroundRunning -> TurnedOffColors.EmeraldDim
                         state.isSyncing -> TurnedOffColors.AmberDim
                         state.networkStatus.isOnline -> TurnedOffColors.CyanDim
                         else -> TurnedOffColors.EmeraldDim
@@ -173,7 +243,7 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                     .background(TurnedOffColors.Surface)
                     .border(1.dp, TurnedOffColors.Border)
                     .navigationBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -185,23 +255,30 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                     modifier = Modifier.weight(1f)
                 )
                 NavTabItem(
-                    label = "Feeds",
+                    label = "JARVIS",
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
+                    icon = { tint -> RobotFaceIcon(tint) },
+                    modifier = Modifier.weight(1f)
+                )
+                NavTabItem(
+                    label = "Feeds",
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
                     icon = { tint -> FeedWaveIcon(tint) },
                     modifier = Modifier.weight(1f)
                 )
                 NavTabItem(
                     label = if (pendingQueueCount > 0) "Queue ($pendingQueueCount)" else "Queue",
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
                     icon = { tint -> QueueClockIcon(tint) },
                     modifier = Modifier.weight(1f)
                 )
                 NavTabItem(
                     label = "Models",
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
+                    selected = selectedTab == 4,
+                    onClick = { selectedTab = 4 },
                     icon = { tint -> ChipModelIcon(tint) },
                     modifier = Modifier.weight(1f)
                 )
@@ -216,12 +293,50 @@ private fun TurnedOffRoot(vm: MainViewModel) {
             when (selectedTab) {
                 0 -> AskScreen(
                     state = state,
-                    onSendQuestion = vm::askQuestion,
+                    onSendQuestion = { q -> vm.askQuestion(q, fromVoice = false) },
                     onOpenCitation = vm::openArticleById,
                     onQueueQuestion = vm::queueQuestionForNextSync,
-                    onSyncNow = vm::syncNow
+                    onSyncNow = vm::syncNow,
+                    onVoiceButtonClick = {
+                        requestMicThen { vm.startInAppVoice() }
+                    },
+                    onStopVoice = vm::stopInAppVoice
                 )
-                1 -> FeedsScreen(
+                1 -> JarvisGuideScreen(
+                    state = state,
+                    hasMicPermission = hasMicPermission,
+                    hasOverlayPermission = hasOverlayPermission,
+                    hasNotificationPermission = hasNotificationPermission,
+                    onToggleBackgroundJarvis = { enabled ->
+                        if (enabled) {
+                            requestMicThen { vm.setJarvisBackgroundEnabled(true) }
+                        } else {
+                            vm.setJarvisBackgroundEnabled(false)
+                        }
+                    },
+                    onToggleAutoSpeak = vm::setJarvisAutoSpeak,
+                    onTalkInAppNow = {
+                        requestMicThen { vm.startInAppVoice() }
+                    },
+                    onSummonFloatingJarvis = {
+                        if (!checkOverlay()) {
+                            openOverlaySettings()
+                        } else {
+                            requestMicThen { vm.summonFloatingJarvisNow() }
+                        }
+                    },
+                    onStopVoice = vm::stopInAppVoice,
+                    onRequestMicPermission = { requestMicThen {} },
+                    onRequestOverlayPermission = { openOverlaySettings() },
+                    onRequestNotificationPermission = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            runCatching {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                    }
+                )
+                2 -> FeedsScreen(
                     state = state,
                     onSyncNow = vm::syncNow,
                     onToggleFeed = vm::toggleFeed,
@@ -231,14 +346,14 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                     onSearchArticlesChange = vm::updateArticleSearchQuery,
                     onOpenArticle = vm::openArticle
                 )
-                2 -> QueueScreen(
+                3 -> QueueScreen(
                     state = state,
                     onQueueQuestion = vm::queueQuestionForNextSync,
                     onFlushQueueNow = vm::flushQueueNow,
                     onDeleteQueued = vm::deleteQueuedQuery,
                     onOpenCitation = vm::openArticleById
                 )
-                3 -> ModelsSettingsScreen(
+                4 -> ModelsSettingsScreen(
                     state = state,
                     onDownloadModel = vm::downloadCatalogModel,
                     onCancelDownload = vm::cancelModelDownload,

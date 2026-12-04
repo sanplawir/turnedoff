@@ -1,8 +1,8 @@
 {
-  "versionCode": 2,
-  "versionName": "1.0.1",
-  "releaseNotes": "Fixed app startup crash on launch: added on-demand WorkManager Configuration.Provider initialization, eliminated reflective AndroidViewModel startup lookup, made network clients lazy for faster cold start, hardened ConnectivityObserver and R8 ProGuard keep rules, and enabled APK Signature Scheme v2 + v3.",
-  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.0.1/turnedoff-arm64.apk",
+  "versionCode": 3,
+  "versionName": "1.1.0",
+  "releaseNotes": "Meet JARVIS (v1.1.0): unrestricted offline Q&A + instant math/clock solver, broad online auto-learning (Wikipedia + DuckDuckGo + News saved to your offline vault), optional background voice listening ('Jarvis Assemble') with ON/OFF toggle, floating animated robot orb with live speaking subtitles, and built-in JARVIS Guide.",
+  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.1.0/turnedoff-arm64.apk",
   "siteUrl": "https://sanplawir.github.io/turnedoff/",
-  "sha256": "9720a80f68bf78273c84b97e2a352d72df6c4e5aae2d70435ea081ded63ca887"
+  "sha256": "b7ac8d83f469d44f2e44774aace186570402e3a83efbe247390bab41a2d9e322"
 }

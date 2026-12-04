@@ -52,6 +52,16 @@ class AppStartupSmokeTest {
         assertTrue(app.database.searchArticlesFts("\"sqlite\"*", limit = 5).isNotEmpty())
         assertTrue(app.database.getDatabaseSizeBytes() >= 0L)
 
+        // Verify broad online knowledge auto-learning persists into offline vault for later offline recall
+        val wikiSample = com.turnedoff.app.sync.BroadKnowledgeFetcher.parseWikipediaSummary(
+            """{"title":"Photosynthesis","extract":"Photosynthesis converts sunlight into chemical energy in green plants."}""",
+            FeedCategory.SCIENCE,
+            System.currentTimeMillis()
+        )
+        assertNotNull(wikiSample)
+        assertEquals(1, app.database.upsertArticles(listOf(wikiSample!!)))
+        assertTrue(app.ragEngine.retrieve("how does photosynthesis work").hasStrongMatch)
+
         // Verify explicit non-reflective ViewModel factory works
         val vm = MainViewModel.factory(app).create(MainViewModel::class.java)
         assertNotNull(vm)

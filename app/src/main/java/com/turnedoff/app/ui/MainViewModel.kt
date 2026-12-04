@@ -20,6 +20,11 @@ import com.turnedoff.app.sync.NotificationHelper
 import com.turnedoff.app.sync.SyncScheduler
 import com.turnedoff.app.update.AppUpdateChecker
 import com.turnedoff.app.update.AppUpdateInfo
+import com.turnedoff.app.voice.JarvisInAppVoiceController
+import com.turnedoff.app.voice.JarvisMode
+import com.turnedoff.app.voice.JarvisStateBus
+import com.turnedoff.app.voice.JarvisVoiceService
+import com.turnedoff.app.voice.JarvisVoiceState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,7 +57,8 @@ data class MainUiState(
     val articleSearchQuery: String = "",
     val statusBanner: String? = null,
     val availableUpdate: AppUpdateInfo? = null,
-    val isCheckingUpdate: Boolean = false
+    val isCheckingUpdate: Boolean = false,
+    val jarvisVoiceState: JarvisVoiceState = JarvisVoiceState()
 )
 
 class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
@@ -62,8 +68,15 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
     private val ragEngine = app.ragEngine
     private val llmEngine = app.llmEngine
     private val modelManager = app.modelManager
+    private val broadKnowledgeFetcher = app.broadKnowledgeFetcher
     private val syncRepository = app.syncRepository
     private val updateChecker = app.updateChecker
+
+    private val inAppVoice: JarvisInAppVoiceController by lazy {
+        JarvisInAppVoiceController(app) { spokenQuestion ->
+            askQuestion(spokenQuestion, fromVoice = true)
+        }
+    }
 
     private val _uiState = MutableStateFlow(MainUiState(catalogModels = modelManager.catalog))
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -84,7 +97,21 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                 }
             }
         }
+        viewModelScope.launch {
+            JarvisStateBus.state.collect { voiceState ->
+                _uiState.update { it.copy(jarvisVoiceState = voiceState) }
+                if (!voiceState.statusNote.isNullOrBlank()) {
+                    showBanner(voiceState.statusNote)
+                    JarvisStateBus.update { it.copy(statusNote = null) }
+                }
+            }
+        }
         refreshAllState()
+    }
+
+    override fun onCleared() {
+        runCatching { inAppVoice.release() }
+        super.onCleared()
     }
 
     private fun maybeCheckForUpdateAutomatically() {
@@ -188,7 +215,7 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
         }
     }
 
-    fun askQuestion(rawQuestion: String) {
+    fun askQuestion(rawQuestion: String, fromVoice: Boolean = false) {
         val question = rawQuestion.trim()
         if (question.isEmpty() || _uiState.value.isThinking) return
 
@@ -206,8 +233,28 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                 }
                 refreshMessagesOnly()
 
+                var learnedNewOnline = false
                 val response = withContext(Dispatchers.IO) {
-                    val retrieval = ragEngine.retrieve(question, limit = 5)
+                    val isOnline = _uiState.value.networkStatus.isOnline
+                    val deterministic = com.turnedoff.app.ai.LocalDeterministicSolver.trySolve(question)
+                    var retrieval = ragEngine.retrieve(question, limit = 5)
+
+                    // When online & not a pure math/clock prompt, learn broad knowledge (Wikipedia + DuckDuckGo + News)
+                    // and save it permanently into the local SQLite FTS5 vault for future offline recall!
+                    if (deterministic == null && isOnline &&
+                        (!retrieval.hasStrongMatch || com.turnedoff.app.ai.OnDeviceLlmEngine.isRealtimeOrBreakingQuery(question))
+                    ) {
+                        val fetched = broadKnowledgeFetcher.fetchBroadKnowledge(
+                            query = question,
+                            includeNews = com.turnedoff.app.ai.OnDeviceLlmEngine.isRealtimeOrBreakingQuery(question) || retrieval.scoredArticles.isEmpty()
+                        )
+                        if (fetched.isNotEmpty()) {
+                            db.upsertArticles(fetched)
+                            learnedNewOnline = true
+                            retrieval = ragEngine.retrieve(question, limit = 5)
+                        }
+                    }
+
                     val settings = prefs.settings.value
                     llmEngine.answerWithRag(
                         userQuery = question,
@@ -216,7 +263,9 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                         lastSyncTimestamp = settings.lastSyncTimestamp,
                         activeModelPath = settings.activeModelPath,
                         activeModelName = settings.activeModelName,
-                        maxTokens = settings.maxTokens
+                        maxTokens = settings.maxTokens,
+                        isOnline = isOnline,
+                        justLearnedOnline = learnedNewOnline
                     )
                 }
 
@@ -233,11 +282,57 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                         )
                     )
                 }
-                refreshMessagesOnly()
+                if (learnedNewOnline) {
+                    refreshAllState()
+                } else {
+                    refreshMessagesOnly()
+                }
+
+                if (fromVoice && prefs.settings.value.jarvisAutoSpeak) {
+                    val toSpeak = response.spokenSummary.ifBlank {
+                        com.turnedoff.app.ai.OnDeviceLlmEngine.cleanForSpeech(response.answer)
+                    }
+                    inAppVoice.speak(toSpeak)
+                } else if (fromVoice) {
+                    JarvisStateBus.update {
+                        it.copy(
+                            mode = if (it.isBackgroundRunning) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE,
+                            liveSubtitle = ""
+                        )
+                    }
+                }
             } finally {
                 _uiState.update { it.copy(isThinking = false) }
             }
         }
+    }
+
+    fun startInAppVoice() {
+        inAppVoice.startListening(isOffline = !_uiState.value.networkStatus.isOnline)
+    }
+
+    fun stopInAppVoice() {
+        inAppVoice.stopAll()
+    }
+
+    fun setJarvisBackgroundEnabled(enabled: Boolean) {
+        prefs.setJarvisBackgroundEnabled(enabled)
+        if (enabled) {
+            runCatching { JarvisVoiceService.startBackground(app) }
+                .onFailure { showBanner("Enable Microphone permission to run JARVIS in the background.") }
+        } else {
+            JarvisVoiceService.stopBackground(app)
+            showBanner("Background JARVIS listening turned off.")
+        }
+    }
+
+    fun setJarvisAutoSpeak(enabled: Boolean) {
+        prefs.setJarvisAutoSpeak(enabled)
+    }
+
+    fun summonFloatingJarvisNow() {
+        runCatching { JarvisVoiceService.summonNow(app) }
+            .onFailure { showBanner("Grant Microphone & Floating Overlay permissions first.") }
     }
 
     private suspend fun refreshMessagesOnly() {

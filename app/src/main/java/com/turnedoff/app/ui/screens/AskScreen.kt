@@ -51,16 +51,19 @@ import com.turnedoff.app.data.ChatMessage
 import com.turnedoff.app.data.Citation
 import com.turnedoff.app.data.MessageRole
 import com.turnedoff.app.ui.MainUiState
+import com.turnedoff.app.ui.components.JarvisRobotOrbCompose
+import com.turnedoff.app.ui.components.MicIcon
 import com.turnedoff.app.ui.components.SendArrowIcon
 import com.turnedoff.app.ui.components.TurnedOffLogoMark
 import com.turnedoff.app.ui.theme.TurnedOffColors
+import com.turnedoff.app.voice.JarvisMode
 
 private val suggestedPrompts = listOf(
+    "What is 1 + 1?",
+    "Explain black holes simply",
     "Summarize today's news",
     "What's the latest in Tech?",
-    "Top World headlines",
-    "Recent Science updates",
-    "Latest Business news"
+    "Hello Jarvis"
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -71,6 +74,8 @@ fun AskScreen(
     onOpenCitation: (Long) -> Unit,
     onQueueQuestion: (String) -> Unit,
     onSyncNow: () -> Unit,
+    onVoiceButtonClick: () -> Unit,
+    onStopVoice: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
@@ -106,7 +111,7 @@ fun AskScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Engine: ${state.settings.activeModelName ?: "Instant Offline RAG"}",
+                    text = "JARVIS Engine: ${state.settings.activeModelName ?: "Instant RAG + Auto-Learn"}",
                     style = MaterialTheme.typography.labelSmall,
                     color = TurnedOffColors.Cyan
                 )
@@ -119,6 +124,58 @@ fun AskScreen(
                     border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Cyan.copy(alpha = 0.5f))
                 ) {
                     Text("Sync", style = MaterialTheme.typography.labelMedium, color = TurnedOffColors.Cyan)
+                }
+            }
+        }
+
+        // Live In-App JARVIS Robot Orb + Speaking Subtitle Bar
+        val voice = state.jarvisVoiceState
+        val showVoiceRibbon = voice.mode == JarvisMode.COMMAND_LISTENING ||
+            voice.mode == JarvisMode.SPEAKING ||
+            voice.mode == JarvisMode.THINKING
+        if (showVoiceRibbon) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(TurnedOffColors.SurfaceElevated)
+                    .border(
+                        1.dp,
+                        if (voice.mode == JarvisMode.SPEAKING) TurnedOffColors.Emerald else TurnedOffColors.Cyan,
+                        RoundedCornerShape(16.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                JarvisRobotOrbCompose(mode = voice.mode, size = 48.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when (voice.mode) {
+                            JarvisMode.SPEAKING -> "JARVIS SPEAKING"
+                            JarvisMode.COMMAND_LISTENING -> "JARVIS LISTENING"
+                            JarvisMode.THINKING -> "JARVIS THINKING"
+                            else -> "JARVIS"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (voice.mode == JarvisMode.SPEAKING) TurnedOffColors.Emerald else TurnedOffColors.Cyan
+                    )
+                    Text(
+                        text = voice.liveSubtitle.ifBlank { "Processing..." },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TurnedOffColors.TextPrimary,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = onStopVoice,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(50),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Coral.copy(alpha = 0.7f))
+                ) {
+                    Text("Stop", style = MaterialTheme.typography.labelSmall, color = TurnedOffColors.Coral)
                 }
             }
         }
@@ -167,7 +224,7 @@ fun AskScreen(
                                 color = TurnedOffColors.Emerald
                             )
                             Text(
-                                text = "Searching local knowledge offline...",
+                                text = "JARVIS is thinking...",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TurnedOffColors.TextSecondary
                             )
@@ -187,12 +244,34 @@ fun AskScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (voice.mode == JarvisMode.COMMAND_LISTENING) TurnedOffColors.EmeraldDim
+                        else TurnedOffColors.SurfaceElevated
+                    )
+                    .border(
+                        1.dp,
+                        if (voice.mode == JarvisMode.COMMAND_LISTENING) TurnedOffColors.Emerald else TurnedOffColors.Cyan.copy(alpha = 0.45f),
+                        CircleShape
+                    )
+                    .clickable { onVoiceButtonClick() },
+                contentAlignment = Alignment.Center
+            ) {
+                MicIcon(
+                    tint = if (voice.mode == JarvisMode.COMMAND_LISTENING) TurnedOffColors.Emerald else TurnedOffColors.Cyan,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
             OutlinedTextField(
                 value = inputText,
                 onValueChange = { inputText = it },
                 placeholder = {
                     Text(
-                        text = "Ask about synced news offline...",
+                        text = "Ask JARVIS anything...",
                         color = TurnedOffColors.TextMuted,
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -263,13 +342,13 @@ private fun EmptyAskState(
         TurnedOffLogoMark(size = 72.dp)
         Spacer(Modifier.height(16.dp))
         Text(
-            text = "turnedoff",
+            text = "JARVIS · turnedoff",
             style = MaterialTheme.typography.titleLarge,
             color = TurnedOffColors.TextPrimary
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Sync recent news while online.\nAsk anything with zero signal.",
+            text = "Ask any question—online or offline.\nSay \"Jarvis Assemble\" or tap the mic anytime.",
             style = MaterialTheme.typography.bodyMedium,
             color = TurnedOffColors.TextSecondary,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center

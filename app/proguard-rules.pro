@@ -1,9 +1,10 @@
 # turnedoff R8 / ProGuard optimization rules
 
-# Keep application entrypoints, WorkManager workers, and ViewModel explicitly
+# Keep application entrypoints, WorkManager workers, voice service, and ViewModel explicitly
 -keep class com.turnedoff.app.TurnedOffApp { *; }
 -keep class com.turnedoff.app.MainActivity { *; }
 -keep class com.turnedoff.app.ui.MainViewModel { *; }
+-keep class com.turnedoff.app.voice.** { *; }
 -keep class * extends androidx.work.ListenableWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }

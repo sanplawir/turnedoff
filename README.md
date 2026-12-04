@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://sanplawir.github.io/turnedoff/"><strong>Download Website</strong></a> ·
-  <a href="https://github.com/sanplawir/turnedoff/releases/download/v1.0.1/turnedoff-arm64.apk"><strong>Direct APK Download (v1.0.1 · 11.6 MB)</strong></a> ·
+  <a href="https://github.com/sanplawir/turnedoff/releases/download/v1.1.0/turnedoff-arm64.apk"><strong>Direct APK Download (v1.1.0 · 11.6 MB)</strong></a> ·
   <a href="SECURITY.md"><strong>Security Policy</strong></a>
 </p>
 
@@ -19,6 +19,11 @@
 
 ## Key Features
 
+- **JARVIS Voice Companion ("Jarvis Assemble"):** Optional background microphone service with a one-tap ON/OFF toggle. Say **"Jarvis Assemble"** from any screen to pop up a draggable animated circular robot orb that speaks aloud via Android TTS with synchronized live subtitles—plus an in-app Mic button and complete **JARVIS Guide** tab.
+- **Unrestricted Q&A + Instant Math & Auto-Learning Vault:**
+  - Deterministic zero-hallucination local math (`1 + 1`, percentages, `sqrt`), local clock/date, and greetings out of the box.
+  - When online, automatically fetches clean HTTPS knowledge from **Wikipedia**, **DuckDuckGo Instant Answers**, and **Google News RSS** and permanently saves it into your local SQLite FTS5 vault for offline recall later.
+  - Download **Qwen 2.5 (0.5B or 1.5B)** or import any `.task`/`.bin` MediaPipe LLM in the **Models** tab for unrestricted independent offline thinking across coding, science, writing, and everyday chat—while transparently flagging offline status & offering **Queue for Next Sync** on breaking/live topics.
 - **Smart Online Auto-Sync:** Automatically fetches clean article text over HTTPS via Android `WorkManager` from curated World, Tech, Science, Business, and Sports RSS/Atom feeds—plus custom HTTPS feeds—with Wi-Fi-only toggle, sync intervals (`2h`/`6h`/`12h`/`24h`/`Manual`), and auto-expiry (`7`/`14`/`30` days).
 - **True Offline AI Chat & Search (On-Device RAG):**
   - Fast local **SQLite FTS5** search with BM25 + title + recency ranking.
@@ -30,15 +35,15 @@
 
 ## Optimization & Size Breakdown
 
-The signed release APK (`turnedoff-arm64.apk`) is optimized to **11.6 MB** (`12,147,213` bytes) with zero bloat:
+The signed release APK (`turnedoff-arm64.apk`) is optimized to **11.6 MB** (`12,194,160` bytes) with zero bloat:
 - R8 code minification + resource shrinking + resource optimization enabled.
 - Single `classes.dex` (`1.19 MB`) using native `SQLiteOpenHelper` + FTS5 and custom vector Compose icons (no heavy ORM or icon-pack bloat).
 - Single `arm64-v8a` ABI filter with compressed JNI packaging (`libllm_inference_engine_jni.so` compressed to `10.0 MB`).
 
-## Release Verification (v1.0.1)
+## Release Verification (v1.1.0)
 
 - **File:** `turnedoff-arm64.apk`
-- **SHA-256:** `9720a80f68bf78273c84b97e2a352d72df6c4e5aae2d70435ea081ded63ca887`
+- **SHA-256:** `b7ac8d83f469d44f2e44774aace186570402e3a83efbe247390bab41a2d9e322`
 - **Signing:** 4096-bit RSA, APK Signature Scheme v2 + v3
 
 ## Security & Privacy

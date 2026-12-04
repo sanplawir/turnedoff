@@ -30,7 +30,8 @@ class NewsSyncRepository(
     private val db: TurnedOffDatabase,
     private val prefs: AppPreferences,
     private val ragEngine: LocalRagSearchEngine,
-    private val llmEngine: OnDeviceLlmEngine
+    private val llmEngine: OnDeviceLlmEngine,
+    private val broadKnowledgeFetcher: BroadKnowledgeFetcher = BroadKnowledgeFetcher()
 ) {
 
     private val client: OkHttpClient by lazy {
@@ -170,17 +171,9 @@ class NewsSyncRepository(
         for (item in pending) {
             db.updateQueuedQueryStatus(item.id, QueueStatus.FETCHING)
             try {
-                // Fetch targeted public Google News RSS coverage for the queued topic
-                val encoded = URLEncoder.encode(item.query, "UTF-8")
-                val searchUrl = "https://news.google.com/rss/search?q=$encoded&hl=en-US&gl=US&ceid=US:en"
-                val xmlResult = downloadTextCapped(searchUrl)
-                if (xmlResult.isSuccess) {
-                    val fetched = RssParser.parse(
-                        xmlContent = xmlResult.getOrThrow(),
-                        feedId = 0L,
-                        sourceName = "News Search",
-                        category = LocalRagSearchEngine.detectCategory(item.query) ?: FeedCategory.WORLD
-                    )
+                // Fetch broad online knowledge (Wikipedia + DuckDuckGo + Google News RSS) & save to offline vault
+                val fetched = broadKnowledgeFetcher.fetchBroadKnowledge(item.query, includeNews = true)
+                if (fetched.isNotEmpty()) {
                     db.upsertArticles(fetched)
                 }
 
@@ -192,7 +185,9 @@ class NewsSyncRepository(
                     lastSyncTimestamp = System.currentTimeMillis(),
                     activeModelPath = settings.activeModelPath,
                     activeModelName = settings.activeModelName,
-                    maxTokens = settings.maxTokens
+                    maxTokens = settings.maxTokens,
+                    isOnline = true,
+                    justLearnedOnline = fetched.isNotEmpty()
                 )
 
                 db.updateQueuedQueryStatus(

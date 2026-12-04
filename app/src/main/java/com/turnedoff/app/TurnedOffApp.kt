@@ -8,6 +8,7 @@ import com.turnedoff.app.ai.ModelManager
 import com.turnedoff.app.ai.OnDeviceLlmEngine
 import com.turnedoff.app.data.AppPreferences
 import com.turnedoff.app.data.TurnedOffDatabase
+import com.turnedoff.app.sync.BroadKnowledgeFetcher
 import com.turnedoff.app.sync.ConnectivityObserver
 import com.turnedoff.app.sync.NewsSyncRepository
 import com.turnedoff.app.sync.NotificationHelper
@@ -26,8 +27,9 @@ class TurnedOffApp : Application(), Configuration.Provider {
     val ragEngine: LocalRagSearchEngine by lazy { LocalRagSearchEngine(database) }
     val llmEngine: OnDeviceLlmEngine by lazy { OnDeviceLlmEngine(this) }
     val modelManager: ModelManager by lazy { ModelManager(this) }
+    val broadKnowledgeFetcher: BroadKnowledgeFetcher by lazy { BroadKnowledgeFetcher() }
     val syncRepository: NewsSyncRepository by lazy {
-        NewsSyncRepository(this, database, preferences, ragEngine, llmEngine)
+        NewsSyncRepository(this, database, preferences, ragEngine, llmEngine, broadKnowledgeFetcher)
     }
     val connectivityObserver: ConnectivityObserver by lazy { ConnectivityObserver(this) }
     val updateChecker: AppUpdateChecker by lazy { AppUpdateChecker() }

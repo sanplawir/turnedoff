@@ -78,9 +78,9 @@ fun ModelsSettingsScreen(
                         )
                         Text(
                             text = if (usingInstant) {
-                                "Zero extra storage · Instant grounded summaries with citations"
+                                "Math, clock, synced news & online auto-learning active. Download Qwen 2.5 below to unlock JARVIS's full independent offline thinking across every topic."
                             } else {
-                                "Running locally via Google MediaPipe GenAI (100% offline)"
+                                "JARVIS full offline reasoning active via Google MediaPipe GenAI (100% local)."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = TurnedOffColors.TextSecondary
