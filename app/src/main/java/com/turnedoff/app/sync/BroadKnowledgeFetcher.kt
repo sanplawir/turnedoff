@@ -7,8 +7,10 @@ import com.turnedoff.app.data.FeedCategory
 import com.turnedoff.app.security.UrlSecurityValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -27,8 +29,9 @@ class BroadKnowledgeFetcher {
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(6, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -46,48 +49,57 @@ class BroadKnowledgeFetcher {
         val queryTerms = LocalRagSearchEngine.extractSearchTerms(cleaned)
         if (queryTerms.isEmpty() && !includeNews) return@withContext emptyList()
 
-        coroutineScope {
-            val wikiJob = async { fetchWikipediaArticles(cleaned, queryTerms, detectedCategory, now) }
-            val ddgJob = async { fetchDuckDuckGoInstant(cleaned, queryTerms, detectedCategory, now) }
-            val newsJob = async {
-                // Only query Google News RSS when the user actually has news/current-events intent!
-                if (includeNews) fetchGoogleNewsSearch(cleaned, queryTerms, detectedCategory, now)
-                else emptyList()
-            }
+        // Hard overall timeout so slow/captive Wi-Fi NEVER stalls voice or chat answers
+        withTimeoutOrNull(4500L) {
+            coroutineScope {
+                val wikiJob = async {
+                    runCatching { fetchWikipediaArticles(cleaned, queryTerms, detectedCategory, now) }
+                        .getOrDefault(emptyList())
+                }
+                val ddgJob = async {
+                    runCatching { fetchDuckDuckGoInstant(cleaned, queryTerms, detectedCategory, now) }
+                        .getOrDefault(emptyList())
+                }
+                val newsJob = async {
+                    // Only query Google News RSS when the user actually has news/current-events intent!
+                    if (includeNews) {
+                        runCatching { fetchGoogleNewsSearch(cleaned, queryTerms, detectedCategory, now) }
+                            .getOrDefault(emptyList())
+                    } else emptyList()
+                }
 
-            val combined = mutableListOf<Article>()
-            combined.addAll(ddgJob.await())
-            combined.addAll(wikiJob.await())
-            combined.addAll(newsJob.await())
-            combined.distinctBy { it.contentHash }.take(5)
-        }
+                val combined = mutableListOf<Article>()
+                combined.addAll(ddgJob.await())
+                combined.addAll(wikiJob.await())
+                combined.addAll(newsJob.await())
+                combined.distinctBy { it.contentHash }.take(5)
+            }
+        } ?: emptyList()
     }
 
-    private fun fetchWikipediaArticles(
+    private suspend fun fetchWikipediaArticles(
         query: String,
         queryTerms: List<String>,
         category: FeedCategory,
         now: Long
-    ): List<Article> {
+    ): List<Article> = coroutineScope {
         val searchTerms = queryTerms.joinToString(" ").ifBlank { query }
         val encoded = URLEncoder.encode(searchTerms, "UTF-8")
         val searchUrl = "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&format=json&utf8=1&srlimit=3"
-        val searchJson = downloadHttpsCapped(searchUrl) ?: return emptyList()
+        val searchJson = downloadHttpsCapped(searchUrl) ?: return@coroutineScope emptyList()
         val titles = parseWikipediaSearchTitles(searchJson)
-        if (titles.isEmpty()) return emptyList()
+        if (titles.isEmpty()) return@coroutineScope emptyList()
 
-        val articles = mutableListOf<Article>()
-        for (title in titles.take(3)) {
-            val encodedTitle = URLEncoder.encode(title.replace(' ', '_'), "UTF-8")
-            val summaryUrl = "https://en.wikipedia.org/api/rest_v1/page/summary/$encodedTitle"
-            val summaryJson = downloadHttpsCapped(summaryUrl) ?: continue
-            val parsed = parseWikipediaSummary(summaryJson, category, now) ?: continue
-            if (isRelevantToTerms(parsed, queryTerms)) {
-                articles.add(parsed)
-                if (articles.size >= 2) break
+        // Fetch summaries concurrently instead of sequentially for fast Wi-Fi responses
+        titles.take(2).map { title ->
+            async(Dispatchers.IO) {
+                val encodedTitle = URLEncoder.encode(title.replace(' ', '_'), "UTF-8")
+                val summaryUrl = "https://en.wikipedia.org/api/rest_v1/page/summary/$encodedTitle"
+                val summaryJson = downloadHttpsCapped(summaryUrl) ?: return@async null
+                val parsed = parseWikipediaSummary(summaryJson, category, now) ?: return@async null
+                if (isRelevantToTerms(parsed, queryTerms)) parsed else null
             }
-        }
-        return articles
+        }.awaitAll().filterNotNull()
     }
 
     private fun fetchDuckDuckGoInstant(

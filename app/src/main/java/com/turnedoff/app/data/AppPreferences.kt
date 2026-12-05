@@ -25,7 +25,8 @@ class AppPreferences(context: Context) {
         userChoseInstantRag = prefs.getBoolean(KEY_USER_CHOSE_INSTANT_RAG, false),
         maxTokens = prefs.getInt(KEY_MAX_TOKENS, 1024),
         jarvisBackgroundEnabled = prefs.getBoolean(KEY_JARVIS_BG_ENABLED, false),
-        jarvisAutoSpeak = prefs.getBoolean(KEY_JARVIS_AUTO_SPEAK, true)
+        jarvisAutoSpeak = prefs.getBoolean(KEY_JARVIS_AUTO_SPEAK, true),
+        jarvisDeviceControlEnabled = prefs.getBoolean(KEY_JARVIS_DEVICE_CONTROL, false)
     )
 
     fun setWifiOnlySync(enabled: Boolean) {
@@ -93,6 +94,11 @@ class AppPreferences(context: Context) {
         _settings.value = loadSettings()
     }
 
+    fun setJarvisDeviceControlEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_JARVIS_DEVICE_CONTROL, enabled) }
+        _settings.value = loadSettings()
+    }
+
     companion object {
         private const val PREFS_NAME = "turnedoff_prefs"
         private const val KEY_WIFI_ONLY = "wifi_only_sync"
@@ -108,5 +114,6 @@ class AppPreferences(context: Context) {
         private const val KEY_LAST_UPDATE_CHECK = "last_update_check_ts"
         private const val KEY_JARVIS_BG_ENABLED = "jarvis_bg_enabled"
         private const val KEY_JARVIS_AUTO_SPEAK = "jarvis_auto_speak"
+        private const val KEY_JARVIS_DEVICE_CONTROL = "jarvis_device_control_enabled"
     }
 }

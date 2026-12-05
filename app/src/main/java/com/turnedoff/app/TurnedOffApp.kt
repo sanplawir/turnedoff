@@ -15,6 +15,7 @@ import com.turnedoff.app.sync.NotificationHelper
 import com.turnedoff.app.sync.SyncScheduler
 import com.turnedoff.app.update.AppSelfUpdater
 import com.turnedoff.app.update.AppUpdateChecker
+import com.turnedoff.app.voice.JarvisDeviceCommandExecutor
 import com.turnedoff.app.voice.OfflineVoiceModelManager
 import com.turnedoff.app.voice.VoskOfflineVoiceEngine
 
@@ -32,6 +33,7 @@ class TurnedOffApp : Application(), Configuration.Provider {
     val modelManager: ModelManager by lazy { ModelManager(this) }
     val offlineVoiceModelManager: OfflineVoiceModelManager by lazy { OfflineVoiceModelManager(this) }
     val voskEngine: VoskOfflineVoiceEngine by lazy { VoskOfflineVoiceEngine(this) }
+    val deviceCommandExecutor: JarvisDeviceCommandExecutor by lazy { JarvisDeviceCommandExecutor(this) }
     val broadKnowledgeFetcher: BroadKnowledgeFetcher by lazy { BroadKnowledgeFetcher() }
     val syncRepository: NewsSyncRepository by lazy {
         NewsSyncRepository(this, database, preferences, ragEngine, llmEngine, broadKnowledgeFetcher)

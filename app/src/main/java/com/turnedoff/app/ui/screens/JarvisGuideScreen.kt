@@ -41,8 +41,10 @@ fun JarvisGuideScreen(
     hasMicPermission: Boolean,
     hasOverlayPermission: Boolean,
     hasNotificationPermission: Boolean,
+    hasCameraPermission: Boolean,
     onToggleBackgroundJarvis: (Boolean) -> Unit,
     onToggleAutoSpeak: (Boolean) -> Unit,
+    onToggleDeviceControl: (Boolean) -> Unit,
     onTalkInAppNow: () -> Unit,
     onSummonFloatingJarvis: () -> Unit,
     onStopVoice: () -> Unit,
@@ -52,6 +54,7 @@ fun JarvisGuideScreen(
     onRequestMicPermission: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
+    onRequestCameraPermission: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val voice = state.jarvisVoiceState
@@ -343,6 +346,33 @@ fun JarvisGuideScreen(
                         )
                     )
                 }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Allow JARVIS Device Control",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = TurnedOffColors.TextPrimary
+                        )
+                        Text(
+                            text = "Strictly wake-gated: ONLY executes after you say \"Jarvis Assemble\" and the popup appears. Lets you open apps, search YouTube/Google/Spotify/Maps, toggle flashlight, set timers/alarms, and control music.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TurnedOffColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = state.settings.jarvisDeviceControlEnabled,
+                        onCheckedChange = onToggleDeviceControl,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = TurnedOffColors.Canvas,
+                            checkedTrackColor = TurnedOffColors.Emerald
+                        )
+                    )
+                }
             }
         }
 
@@ -369,6 +399,13 @@ fun JarvisGuideScreen(
                     granted = hasNotificationPermission,
                     actionLabel = "Allow Alerts",
                     onClick = onRequestNotificationPermission
+                )
+                PermissionRow(
+                    title = "4. Camera / Flashlight (Optional)",
+                    detail = "Only needed if you want to say \"Turn on flashlight\" after summoning JARVIS.",
+                    granted = hasCameraPermission,
+                    actionLabel = "Grant Camera",
+                    onClick = onRequestCameraPermission
                 )
             }
         }
@@ -398,8 +435,13 @@ fun JarvisGuideScreen(
                 )
                 InstructionStep(
                     number = "5",
+                    heading = "Wake-Gated Device Control (Permission-Only)",
+                    body = "Enable \"Allow JARVIS Device Control\" above. Always summon JARVIS first by saying \"Jarvis Assemble\" so the floating robot popup appears—then command: \"Open YouTube\", \"Search lofi beats on YouTube\", \"Search pizza near me on Maps\", \"Turn on flashlight\", \"Set a timer for 5 minutes\", \"Set an alarm for 7:30 AM\", \"Pause music\", or \"Open Wi-Fi settings\"."
+                )
+                InstructionStep(
+                    number = "6",
                     heading = "Battery & Privacy Control",
-                    body = "Turn Background JARVIS OFF anytime using the switch above or the \"Turn Off\" button in your notification bar. All audio is processed strictly in RAM on your phone and never uploaded."
+                    body = "Turn Background JARVIS or Device Control OFF anytime using the switches above or the notification bar. All voice audio is processed strictly in RAM on your phone and never uploaded."
                 )
             }
         }

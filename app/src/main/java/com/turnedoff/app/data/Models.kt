@@ -85,7 +85,8 @@ data class AppSettings(
     val userChoseInstantRag: Boolean = false,
     val maxTokens: Int = 1024,
     val jarvisBackgroundEnabled: Boolean = false,
-    val jarvisAutoSpeak: Boolean = true
+    val jarvisAutoSpeak: Boolean = true,
+    val jarvisDeviceControlEnabled: Boolean = false
 )
 
 data class SyncStats(

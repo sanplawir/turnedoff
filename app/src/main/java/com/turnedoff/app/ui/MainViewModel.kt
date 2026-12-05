@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class MainUiState(
     val messages: List<ChatMessage> = emptyList(),
@@ -354,11 +355,13 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                     if (deterministic == null && isOnline &&
                         (!retrieval.hasStrongMatch || retrieval.intent == com.turnedoff.app.ai.QueryIntent.NEWS_BRIEFING)
                     ) {
-                        val fetched = broadKnowledgeFetcher.fetchBroadKnowledge(
-                            query = question,
-                            intent = retrieval.intent,
-                            includeNews = retrieval.intent == com.turnedoff.app.ai.QueryIntent.NEWS_BRIEFING
-                        )
+                        val fetched = withTimeoutOrNull(4200L) {
+                            broadKnowledgeFetcher.fetchBroadKnowledge(
+                                query = question,
+                                intent = retrieval.intent,
+                                includeNews = retrieval.intent == com.turnedoff.app.ai.QueryIntent.NEWS_BRIEFING
+                            )
+                        }.orEmpty()
                         if (fetched.isNotEmpty()) {
                             db.upsertArticles(fetched)
                             learnedNewOnline = true
@@ -412,6 +415,17 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                             liveSubtitle = ""
                         )
                     }
+                }
+            } catch (_: Throwable) {
+                if (fromVoice) {
+                    JarvisStateBus.update {
+                        it.copy(
+                            mode = if (it.isBackgroundRunning) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE,
+                            liveSubtitle = "Sorry, I hit a temporary hiccup. Tap the mic to try again."
+                        )
+                    }
+                } else {
+                    showBanner("Sorry, I hit a temporary hiccup answering that. Try again.")
                 }
             } finally {
                 _uiState.update { it.copy(isThinking = false) }
@@ -503,6 +517,14 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
 
     fun setJarvisAutoSpeak(enabled: Boolean) {
         prefs.setJarvisAutoSpeak(enabled)
+    }
+
+    fun setJarvisDeviceControlEnabled(enabled: Boolean) {
+        prefs.setJarvisDeviceControlEnabled(enabled)
+        showBanner(
+            if (enabled) "JARVIS Device Control enabled (requires saying \"Jarvis Assemble\" first)."
+            else "JARVIS Device Control turned off."
+        )
     }
 
     fun summonFloatingJarvisNow() {

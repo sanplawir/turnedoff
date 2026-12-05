@@ -12,8 +12,12 @@ import com.turnedoff.app.sync.BroadKnowledgeFetcher
 import com.turnedoff.app.sync.NewsSyncRepository
 import com.turnedoff.app.sync.RssParser
 import org.json.JSONArray
+import com.turnedoff.app.voice.DeviceCommand
+import com.turnedoff.app.voice.JarvisDeviceCommandExecutor
 import com.turnedoff.app.voice.JarvisSpeaker
+import com.turnedoff.app.voice.MediaAction
 import com.turnedoff.app.voice.OfflineVoiceModelManager
+import com.turnedoff.app.voice.SystemPanel
 import com.turnedoff.app.voice.VoskOfflineVoiceEngine
 import com.turnedoff.app.voice.WakePhraseMatcher
 import java.io.File
@@ -352,5 +356,53 @@ class JarvisEngineAndVoiceTest {
         // Output sanitizer strips ChatML tokens and hallucinated next-turn role transcripts
         val messy = "JARVIS: Gravity curves spacetime.<|im_end|>\nUser: Tell me about cats\nJARVIS: Cats are mammals."
         assertEquals("Gravity curves spacetime.", OnDeviceLlmEngine.sanitizeGeneratedAnswer(messy))
+    }
+
+    @Test
+    fun parsesDeviceControlCommandsAndFuzzyMatchesInstalledApps() {
+        assertEquals(DeviceCommand.OpenApp("youtube"), JarvisDeviceCommandExecutor.parseCommand("open youtube"))
+        assertEquals(DeviceCommand.OpenApp("youtube"), JarvisDeviceCommandExecutor.parseCommand("Launch You Tube app"))
+        assertEquals(
+            DeviceCommand.SearchYouTube("lofi hip hop beats"),
+            JarvisDeviceCommandExecutor.parseCommand("search lofi hip hop beats on youtube")
+        )
+        assertEquals(
+            DeviceCommand.SearchYouTube("funny cats"),
+            JarvisDeviceCommandExecutor.parseCommand("open youtube and search for funny cats")
+        )
+        assertEquals(
+            DeviceCommand.SearchGoogle("offline ai android"),
+            JarvisDeviceCommandExecutor.parseCommand("search offline ai android on google")
+        )
+        assertEquals(
+            DeviceCommand.SearchSpotify("bohemian rhapsody"),
+            JarvisDeviceCommandExecutor.parseCommand("play bohemian rhapsody on spotify")
+        )
+        assertEquals(
+            DeviceCommand.SearchMaps("nearest hospital"),
+            JarvisDeviceCommandExecutor.parseCommand("navigate to nearest hospital")
+        )
+        assertEquals(DeviceCommand.Flashlight(true), JarvisDeviceCommandExecutor.parseCommand("turn on flashlight"))
+        assertEquals(DeviceCommand.Flashlight(false), JarvisDeviceCommandExecutor.parseCommand("flashlight off"))
+        assertEquals(DeviceCommand.SetTimer(300, null), JarvisDeviceCommandExecutor.parseCommand("set a timer for 5 minutes"))
+        assertEquals(DeviceCommand.SetAlarm(19, 30, null), JarvisDeviceCommandExecutor.parseCommand("set an alarm for 7:30 pm"))
+        assertEquals(DeviceCommand.MediaControl(MediaAction.PAUSE), JarvisDeviceCommandExecutor.parseCommand("pause music"))
+        assertEquals(DeviceCommand.OpenSystemPanel(SystemPanel.WIFI), JarvisDeviceCommandExecutor.parseCommand("open wifi settings"))
+        assertEquals(DeviceCommand.OpenCamera, JarvisDeviceCommandExecutor.parseCommand("open camera"))
+
+        // Normal conversational questions MUST NOT be mistaken for device commands
+        assertNull(JarvisDeviceCommandExecutor.parseCommand("Explain how black holes work"))
+        assertNull(JarvisDeviceCommandExecutor.parseCommand("What is 25 times 4?"))
+        assertNull(JarvisDeviceCommandExecutor.parseCommand("Why is the sky blue?"))
+
+        // Fuzzy app matching chooses exact "YouTube" over "YouTube Studio"
+        val mockInstalled = listOf(
+            "com.google.android.apps.youtube.creator" to "YouTube Studio",
+            "com.google.android.youtube" to "YouTube",
+            "com.spotify.music" to "Spotify"
+        )
+        val matched = JarvisDeviceCommandExecutor.findBestAppMatch("you tube", mockInstalled)
+        assertNotNull(matched)
+        assertEquals("com.google.android.youtube", matched!!.first)
     }
 }

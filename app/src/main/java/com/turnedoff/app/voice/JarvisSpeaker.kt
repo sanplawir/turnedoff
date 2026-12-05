@@ -1,6 +1,7 @@
 package com.turnedoff.app.voice
 
 import android.content.Context
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
@@ -38,6 +39,18 @@ class JarvisSpeaker(
                 if (status == TextToSpeech.SUCCESS) {
                     runCatching {
                         tts?.language = Locale.US
+                        // Prefer a strictly local offline voice so turning Wi-Fi ON never causes cloud TTS stalls!
+                        val offlineVoice = tts?.voices
+                            ?.filter { voice ->
+                                voice.locale?.language.equals("en", ignoreCase = true) &&
+                                    !voice.isNetworkConnectionRequired &&
+                                    (voice.features == null || !voice.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED))
+                            }
+                            ?.sortedByDescending { it.locale?.country.equals("US", ignoreCase = true) }
+                            ?.firstOrNull()
+                        if (offlineVoice != null) {
+                            tts?.voice = offlineVoice
+                        }
                         tts?.setSpeechRate(1.04f)
                         tts?.setPitch(0.96f)
                         attachListener()
@@ -162,7 +175,10 @@ class JarvisSpeaker(
                     lastUtteranceId = id
                 }
                 val queueMode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                val rc = runCatching { tts?.speak(chunk, queueMode, null, id) }.getOrDefault(TextToSpeech.ERROR)
+                val ttsParams = Bundle().apply {
+                    putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "false")
+                }
+                val rc = runCatching { tts?.speak(chunk, queueMode, ttsParams, id) }.getOrDefault(TextToSpeech.ERROR)
                 if (rc == TextToSpeech.SUCCESS) anyQueued = true
             }
 

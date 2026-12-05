@@ -11,6 +11,7 @@ import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.sqrt
 
@@ -46,6 +47,7 @@ class VoskOfflineVoiceEngine(
     private val isRunning = AtomicBoolean(false)
     private val isPaused = AtomicBoolean(false)
     private val forceSubmitFlag = AtomicBoolean(false)
+    private val sessionGeneration = AtomicLong(0L)
     private val currentMode = AtomicReference(ListenMode.WAKE_PHRASE)
     private val activeListener = AtomicReference<Listener?>(null)
 
@@ -67,6 +69,7 @@ class VoskOfflineVoiceEngine(
             currentMode.set(mode)
             forceSubmitFlag.set(false)
             isPaused.set(false)
+            sessionGeneration.incrementAndGet()
 
             if (isRunning.get() && workerThread?.isAlive == true && loadedModelPath == modelPath) {
                 // Already streaming AudioRecord on background thread — seamlessly switch mode & listener!
@@ -180,6 +183,7 @@ class VoskOfflineVoiceEngine(
 
             val buffer = ShortArray(2048)
             var lastMode = currentMode.get()
+            var lastGeneration = sessionGeneration.get()
             var dictationStartMs = System.currentTimeMillis()
             var lastSpeechDetectedMs = 0L
             var hasHeardSpeechInDictation = false
@@ -213,7 +217,8 @@ class VoskOfflineVoiceEngine(
                 }
 
                 val modeNow = currentMode.get()
-                if (modeNow != lastMode) {
+                val genNow = sessionGeneration.get()
+                if (modeNow != lastMode || genNow != lastGeneration) {
                     wakeRecognizer.reset()
                     dictationRecognizer.reset()
                     accumulatedDictation.setLength(0)
@@ -223,6 +228,7 @@ class VoskOfflineVoiceEngine(
                     dictationStartMs = now
                     forceSubmitFlag.set(false)
                     lastMode = modeNow
+                    lastGeneration = genNow
                     activeListener.get()?.onEngineReady(modeNow)
                 }
 

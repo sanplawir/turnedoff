@@ -1,8 +1,8 @@
 {
-  "versionCode": 6,
-  "versionName": "1.3.1",
-  "releaseNotes": "v1.3.1 — Anti-Hallucination & Strict Topic-Isolation Fix: Eliminated local LLM circling back to previous questions by creating a fresh per-turn MediaPipe LlmInferenceSession (100% clean KV cache every query) with low-temperature sampling (0.22 / topK 24), strict topic-isolation follow-up gating (zero prior chat history injected when switching topics), ekv1280-safe prompt budgets, and role/token leak sanitization. Includes all v1.3.0 features (Vosk offline grammar wake-word, SHA-256 in-app self-updater, automatic on-device LLM model detection, and crash-proof URL/RSS vault).",
-  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.3.1/turnedoff-arm64.apk",
+  "versionCode": 7,
+  "versionName": "1.4.0",
+  "releaseNotes": "v1.4.0 — Wake-Gated JARVIS Device Control & Wi-Fi Voice Reliability Fix: (1) Added permission-controlled Device Control (enable in JARVIS tab) that ONLY executes after you summon JARVIS with 'Jarvis Assemble' and the popup appears—command 'Open YouTube', 'Search lofi beats on YouTube', 'Search on Google/Spotify/Maps', 'Turn on/off flashlight', 'Set timer/alarm', 'Pause/Next music', or 'Open Wi-Fi settings'; (2) Fixed Wi-Fi ON voice popup disappearing/not answering: parallelized online lookups with hard 4s timeouts, skipped network lookups for local math/clock/commands, locked TTS to instant local offline voices, forced local SpeechRecognizer fallback consistency, and fixed back-to-back Vosk dictation timer resets.",
+  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.4.0/turnedoff-arm64.apk",
   "siteUrl": "https://sanplawir.github.io/turnedoff/",
-  "sha256": "c6fdfbae907da1afb8dabd734e0dc6f641e2f6dc93f0c954f7e262c707669c88"
+  "sha256": "acc0de712354e10ec156fd4678c877b2329ae2e2c62106c2efb935b9a745941f"
 }

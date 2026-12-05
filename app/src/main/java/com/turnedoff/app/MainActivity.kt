@@ -113,9 +113,15 @@ private fun TurnedOffRoot(vm: MainViewModel) {
         ) == PackageManager.PERMISSION_GRANTED
     } else true
 
+    fun checkCamera(): Boolean = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.CAMERA
+    ) == PackageManager.PERMISSION_GRANTED
+
     var hasMicPermission by remember { mutableStateOf(checkMic()) }
     var hasOverlayPermission by remember { mutableStateOf(checkOverlay()) }
     var hasNotificationPermission by remember { mutableStateOf(checkNotif()) }
+    var hasCameraPermission by remember { mutableStateOf(checkCamera()) }
     var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingInstallApkPath by remember { mutableStateOf<String?>(null) }
     var needsInstallPermissionNote by remember { mutableStateOf(false) }
@@ -144,6 +150,7 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                 hasMicPermission = checkMic()
                 hasOverlayPermission = checkOverlay()
                 hasNotificationPermission = checkNotif()
+                hasCameraPermission = checkCamera()
                 vm.refreshAllState()
                 val waitingApk = pendingInstallApkPath
                 if (waitingApk != null && AppSelfUpdater.canInstallPackages(context)) {
@@ -175,6 +182,12 @@ private fun TurnedOffRoot(vm: MainViewModel) {
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasNotificationPermission = granted || checkNotif()
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted || checkCamera()
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -359,6 +372,7 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                     hasMicPermission = hasMicPermission,
                     hasOverlayPermission = hasOverlayPermission,
                     hasNotificationPermission = hasNotificationPermission,
+                    hasCameraPermission = hasCameraPermission,
                     onToggleBackgroundJarvis = { enabled ->
                         if (enabled) {
                             requestMicThen { vm.setJarvisBackgroundEnabled(true) }
@@ -367,6 +381,7 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                         }
                     },
                     onToggleAutoSpeak = vm::setJarvisAutoSpeak,
+                    onToggleDeviceControl = vm::setJarvisDeviceControlEnabled,
                     onTalkInAppNow = {
                         requestMicThen { vm.startInAppVoice() }
                     },
@@ -389,6 +404,9 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }
                         }
+                    },
+                    onRequestCameraPermission = {
+                        runCatching { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) }
                     }
                 )
                 2 -> FeedsScreen(
