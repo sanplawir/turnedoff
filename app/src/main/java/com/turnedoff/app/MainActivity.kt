@@ -60,6 +60,7 @@ import com.turnedoff.app.data.QueueStatus
 import com.turnedoff.app.ui.MainViewModel
 import com.turnedoff.app.update.AppSelfUpdater
 import com.turnedoff.app.voice.JarvisVoiceService
+import com.turnedoff.app.voice.OfflineVoiceTier
 import java.io.File
 import com.turnedoff.app.ui.components.ChipModelIcon
 import com.turnedoff.app.ui.components.FeedWaveIcon
@@ -394,7 +395,9 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                         }
                     },
                     onStopVoice = vm::stopInAppVoice,
-                    onDownloadOfflineVoicePack = { vm.downloadOfflineVoicePack(autoRestartBackground = false) },
+                    onDownloadOfflineVoicePack = { tier ->
+                        vm.downloadOfflineVoicePack(tier = tier, autoRestartBackground = false)
+                    },
                     onCancelVoicePackDownload = vm::cancelVoicePackDownload,
                     onDeleteOfflineVoicePack = vm::deleteOfflineVoicePack,
                     onRequestMicPermission = { requestMicThen {} },

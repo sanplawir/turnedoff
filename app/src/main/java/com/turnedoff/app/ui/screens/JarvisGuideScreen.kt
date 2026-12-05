@@ -34,6 +34,7 @@ import com.turnedoff.app.ui.components.JarvisRobotOrbCompose
 import com.turnedoff.app.ui.components.StatusPill
 import com.turnedoff.app.ui.theme.TurnedOffColors
 import com.turnedoff.app.voice.JarvisMode
+import com.turnedoff.app.voice.OfflineVoiceTier
 
 @Composable
 fun JarvisGuideScreen(
@@ -49,7 +50,7 @@ fun JarvisGuideScreen(
     onTalkInAppNow: () -> Unit,
     onSummonFloatingJarvis: () -> Unit,
     onStopVoice: () -> Unit,
-    onDownloadOfflineVoicePack: () -> Unit,
+    onDownloadOfflineVoicePack: (OfflineVoiceTier) -> Unit,
     onCancelVoicePackDownload: () -> Unit,
     onDeleteOfflineVoicePack: () -> Unit,
     onRequestMicPermission: () -> Unit,
@@ -212,7 +213,8 @@ fun JarvisGuideScreen(
 
         // Embedded 100% Offline Voice Pack (Vosk) Card
         item(key = "offline_voice_pack") {
-            GuideCard(title = "100% Offline Speech Engine (Vosk · ~41 MB)") {
+            val activeTier = state.installedVoiceTier
+            GuideCard(title = "100% Offline Speech Engine (Instant Zero-Lag Mic)") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -220,23 +222,30 @@ fun JarvisGuideScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (state.isOfflineVoicePackInstalled) "Offline English Voice Pack Installed"
-                            else "Install for True Airplane-Mode Voice",
+                            text = when (activeTier) {
+                                OfflineVoiceTier.HD -> "HD Accuracy Voice Pack Active (~125 MB)"
+                                OfflineVoiceTier.COMPACT -> "Compact Voice Pack Active (~41 MB)"
+                                null -> "Install Offline Speech Engine"
+                            },
                             style = MaterialTheme.typography.bodyLarge,
                             color = TurnedOffColors.TextPrimary
                         )
                         Text(
-                            text = if (state.isOfflineVoicePackInstalled) {
-                                "${ModelManager.formatBytes(state.offlineVoicePackBytes)} on device · Continuous wake phrase & live dictation with zero internet or Google servers."
-                            } else {
-                                "One-time ~41 MB download. Enables continuous offline \"Jarvis Assemble\" wake-word detection and live word-by-word dictation even in complete Airplane Mode."
+                            text = when (activeTier) {
+                                OfflineVoiceTier.HD -> "${ModelManager.formatBytes(state.offlineVoicePackBytes)} on device · Dynamic Large-Graph English model (7.8% WER) with 0ms non-stop mic & N-best command reranking."
+                                OfflineVoiceTier.COMPACT -> "${ModelManager.formatBytes(state.offlineVoicePackBytes)} on device · Upgrade to HD Accuracy (~125 MB) below for much better real-time word recognition!"
+                                null -> "Runs continuously on your phone with zero internet, zero Google lag, and instant real-time captions. Choose HD Accuracy (Recommended) or Compact."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = TurnedOffColors.TextSecondary
                         )
                     }
-                    if (state.isOfflineVoicePackInstalled) {
-                        StatusPill(label = "OFFLINE READY", accent = TurnedOffColors.Emerald, background = TurnedOffColors.EmeraldDim)
+                    if (activeTier != null) {
+                        StatusPill(
+                            label = if (activeTier == OfflineVoiceTier.HD) "HD READY" else "COMPACT",
+                            accent = TurnedOffColors.Emerald,
+                            background = TurnedOffColors.EmeraldDim
+                        )
                     }
                 }
 
@@ -262,30 +271,51 @@ fun JarvisGuideScreen(
                             Text("Cancel", color = TurnedOffColors.Coral)
                         }
                     }
-                } else if (!state.isOfflineVoicePackInstalled) {
-                    Button(
-                        onClick = onDownloadOfflineVoicePack,
-                        enabled = state.networkStatus.isOnline,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = TurnedOffColors.Emerald,
-                            contentColor = TurnedOffColors.Canvas
-                        )
-                    ) {
-                        Text(
-                            text = if (state.networkStatus.isOnline) "Install Offline Voice Pack (~41 MB)"
-                            else "Connect to Wi-Fi Once to Install Voice Pack",
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
                 } else {
-                    OutlinedButton(
-                        onClick = onDeleteOfflineVoicePack,
-                        shape = RoundedCornerShape(10.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Border)
-                    ) {
-                        Text("Remove Offline Voice Pack", color = TurnedOffColors.TextSecondary, style = MaterialTheme.typography.labelSmall)
+                    if (activeTier != OfflineVoiceTier.HD) {
+                        Button(
+                            onClick = { onDownloadOfflineVoicePack(OfflineVoiceTier.HD) },
+                            enabled = state.networkStatus.isOnline,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TurnedOffColors.Emerald,
+                                contentColor = TurnedOffColors.Canvas
+                            )
+                        ) {
+                            Text(
+                                text = when {
+                                    !state.networkStatus.isOnline -> "Connect to Wi-Fi to Download HD Pack (~125 MB)"
+                                    activeTier == OfflineVoiceTier.COMPACT -> "Upgrade to HD Accuracy Voice Pack (~125 MB)"
+                                    else -> "Install HD Accuracy Voice Pack (~125 MB · Best)"
+                                },
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    if (activeTier == null) {
+                        OutlinedButton(
+                            onClick = { onDownloadOfflineVoicePack(OfflineVoiceTier.COMPACT) },
+                            enabled = state.networkStatus.isOnline,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Border)
+                        ) {
+                            Text(
+                                "Install Compact Pack Instead (~41 MB)",
+                                color = TurnedOffColors.TextPrimary,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onDeleteOfflineVoicePack,
+                            shape = RoundedCornerShape(10.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Border)
+                        ) {
+                            Text("Remove Offline Voice Pack", color = TurnedOffColors.TextSecondary, style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                 }
             }
@@ -355,12 +385,12 @@ fun JarvisGuideScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Smart Neural Dictation (Recommended)",
+                            text = "Use Google SpeechRecognizer (Optional)",
                             style = MaterialTheme.typography.bodyLarge,
                             color = TurnedOffColors.TextPrimary
                         )
                         Text(
-                            text = "Uses Google / Android On-Device Neural speech for high-accuracy real-time dictation after \"Jarvis Assemble\", with automatic seamless fallback to embedded Vosk in Airplane Mode.",
+                            text = "OFF (Recommended): Keeps 0ms instant continuous Vosk mic active so first words like \"set an...\" are never clipped. Turn ON only if you prefer cloud Google Speech.",
                             style = MaterialTheme.typography.labelSmall,
                             color = TurnedOffColors.TextSecondary
                         )

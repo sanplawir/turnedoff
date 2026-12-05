@@ -10,6 +10,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -357,24 +359,55 @@ class JarvisVoiceService : Service() {
     private fun summonJarvisOverlay(trailingCommand: String) {
         mainHandler.removeCallbacks(hideOverlayRunnable)
         activeQuestionJob?.cancel()
-        pauseAllRecognition()
         latestPartialText = ""
         isPopupSummoned = true
 
         if (trailingCommand.isNotBlank()) {
+            pauseAllRecognition()
             overlayManager?.show(JarvisMode.THINKING, "Heard: \"$trailingCommand\"")
             handleUserSpokenQuestion(trailingCommand)
-        } else {
-            val greeting = "JARVIS online. Listening."
-            currentMode = JarvisMode.SPEAKING
-            JarvisStateBus.update { it.copy(mode = JarvisMode.SPEAKING, liveSubtitle = greeting) }
-            overlayManager?.show(JarvisMode.SPEAKING, greeting)
-            speaker?.speak(greeting) {
-                if (!isDestroyed) {
-                    beginCommandListening()
-                }
-            }
+            return
         }
+
+        val app = application as? TurnedOffApp
+        val modelPath = app?.offlineVoiceModelManager?.getVoiceModelPath()
+        val preferNeural = app?.preferences?.settings?.value?.jarvisPreferNeuralVoice == true
+
+        // Instant Zero-Clip Wake: skip slow 1.5s spoken TTS greeting so we NEVER miss the user's first word ("set an...")!
+        playWakeChime()
+
+        if (!preferNeural && modelPath != null && app != null) {
+            // Vosk is ALREADY running continuously in COMMAND_DICTATION mode (0ms handover gap!)
+            stopSystemSpeechRecognitionInternal()
+            speaker?.stop()
+            usingVosk = true
+            currentMode = JarvisMode.COMMAND_LISTENING
+            val promptMsg = "Listening... speak now!"
+            JarvisStateBus.update {
+                it.copy(
+                    mode = JarvisMode.COMMAND_LISTENING,
+                    liveSubtitle = promptMsg,
+                    engineStatus = "Instant Offline Listening Active"
+                )
+            }
+            overlayManager?.show(JarvisMode.COMMAND_LISTENING, promptMsg)
+            // Ensure engine is started cleanly if summoned manually via notification/button rather than wake phrase
+            app.voskEngine.start(modelPath, VoskOfflineVoiceEngine.ListenMode.COMMAND_DICTATION, voskListener)
+        } else {
+            pauseAllRecognition()
+            beginCommandListening()
+        }
+    }
+
+    private fun playWakeChime() {
+        Thread({
+            runCatching {
+                val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55)
+                tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 95)
+                Thread.sleep(115L)
+                tg.release()
+            }
+        }, "jarvis-chime").start()
     }
 
     private fun beginCommandListening() {
@@ -383,30 +416,27 @@ class JarvisVoiceService : Service() {
         currentMode = JarvisMode.COMMAND_LISTENING
         val app = application as? TurnedOffApp
         val modelPath = app?.offlineVoiceModelManager?.getVoiceModelPath()
-        val preferNeural = app?.preferences?.settings?.value?.jarvisPreferNeuralVoice ?: true
+        val preferNeural = app?.preferences?.settings?.value?.jarvisPreferNeuralVoice == true
         val isOnline = app?.connectivityObserver?.status?.value?.isOnline == true
 
-        // Smart Neural Hybrid: use Google Neural SpeechRecognizer (online or Android 12+ on-device neural)
-        // for human-accurate real-time dictation, releasing Vosk's AudioRecord cleanly first so the mic
-        // is 100% conflict-free. Automatically falls back to embedded Vosk on any error!
+        // Only use Google SpeechRecognizer if user explicitly opted into Neural Cloud mode in Settings
         if (preferNeural && canUseNeuralSystemRecognizer(isOnline)) {
             usingVosk = false
-            // CRITICAL: fully stop Vosk AudioRecord so Google Neural SpeechRecognizer gets exclusive mic access!
             app?.voskEngine?.stop()
-            val label = if (isOnline) "Google Neural Voice · Listening..." else "On-Device Neural Voice · Listening..."
+            val label = if (isOnline) "Google Speech · Listening..." else "On-Device Neural · Listening..."
             JarvisStateBus.update {
                 it.copy(
                     mode = JarvisMode.COMMAND_LISTENING,
-                    liveSubtitle = "Listening... speak naturally.",
+                    liveSubtitle = "Listening... speak now.",
                     engineStatus = label
                 )
             }
-            overlayManager?.show(JarvisMode.COMMAND_LISTENING, "Listening... speak naturally.")
+            overlayManager?.show(JarvisMode.COMMAND_LISTENING, "Listening... speak now.")
             startSystemSpeechRecognitionInternal(allowVoskFallback = modelPath != null)
             return
         }
 
-        // Local Vosk Dictation (either user selected Vosk-only OR system neural recognizer unavailable)
+        // Default: Instant Zero-Lag Continuous Vosk Dictation (< 64ms real-time streaming)
         startVoskDictationFallback(modelPath)
     }
 

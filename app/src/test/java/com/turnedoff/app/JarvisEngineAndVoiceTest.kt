@@ -461,5 +461,24 @@ class JarvisEngineAndVoiceTest {
             JarvisDeviceCommandExecutor.parseLlmActionTag("[[ACTION:FLASHLIGHT|ON]]")
         )
         assertEquals("Hello world", JarvisDeviceCommandExecutor.stripActionTags("Hello [[ACTION:CAMERA]] world"))
+
+        // Phonetic verb repair for compact offline Vosk slips & N-best alternative reranking
+        assertEquals(
+            DeviceCommand.SetAlarm(7, 0, null),
+            JarvisDeviceCommandExecutor.parseCommand("sit an alarm for 7 in the morning")
+        )
+        assertEquals(
+            "set an alarm for seven in the morning",
+            VoskOfflineVoiceEngine.stripWakePrefixIfPresent("assemble set an alarm for seven in the morning")
+        )
+        val nBestJson = """
+            {
+              "alternatives": [
+                {"text": "sit in along for seven", "confidence": 0.62},
+                {"text": "set an alarm for seven in the morning", "confidence": 0.59}
+              ]
+            }
+        """.trimIndent()
+        assertEquals("set an alarm for seven in the morning", VoskOfflineVoiceEngine.extractBestTranscript(nBestJson))
     }
 }

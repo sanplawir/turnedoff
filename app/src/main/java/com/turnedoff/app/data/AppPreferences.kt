@@ -27,7 +27,7 @@ class AppPreferences(context: Context) {
         jarvisBackgroundEnabled = prefs.getBoolean(KEY_JARVIS_BG_ENABLED, false),
         jarvisAutoSpeak = prefs.getBoolean(KEY_JARVIS_AUTO_SPEAK, true),
         jarvisDeviceControlEnabled = prefs.getBoolean(KEY_JARVIS_DEVICE_CONTROL, false),
-        jarvisPreferNeuralVoice = prefs.getBoolean(KEY_JARVIS_PREFER_NEURAL_VOICE, true)
+        jarvisPreferNeuralVoice = prefs.getBoolean(KEY_JARVIS_PREFER_NEURAL_VOICE, false)
     )
 
     fun setWifiOnlySync(enabled: Boolean) {

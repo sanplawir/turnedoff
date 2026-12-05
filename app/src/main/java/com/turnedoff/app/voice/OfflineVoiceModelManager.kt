@@ -15,17 +15,72 @@ import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
+enum class OfflineVoiceTier(
+    val id: String,
+    val title: String,
+    val folderName: String,
+    val downloadUrl: String,
+    val sizeLabel: String,
+    val description: String
+) {
+    HD(
+        id = "hd",
+        title = "HD Accuracy English Pack (~125 MB)",
+        folderName = "vosk-model-en-us-0.22-lgraph",
+        downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-en-us-0.22-lgraph.zip",
+        sizeLabel = "~125 MB",
+        description = "Recommended: Dynamic large-graph US English neural model (7.82% WER) for much higher real-time transcription & command accuracy offline."
+    ),
+    COMPACT(
+        id = "compact",
+        title = "Compact English Pack (~41 MB)",
+        folderName = "vosk-model-small-en-us-0.15",
+        downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip",
+        sizeLabel = "~41 MB",
+        description = "Lightweight US English pack for tight storage; fast offline wake word and basic dictation."
+    )
+}
+
 /**
- * Manages the compact 100% offline Vosk English speech recognition model (~41 MB zip)
- * stored privately inside app filesDir so JARVIS voice control & "Jarvis Assemble"
- * work completely offline in Airplane Mode with zero Google cloud dependency.
+ * Manages 100% offline Vosk English speech recognition models stored privately inside filesDir.
+ * Supports both Compact (~41 MB) and HD Accuracy (~125 MB lgraph) packs with automatic HD preference.
  */
 class OfflineVoiceModelManager(context: Context) {
 
     private val voiceRootDir: File = File(context.applicationContext.filesDir, "voice_models").apply {
         mkdirs()
     }
-    private val modelDir: File = File(voiceRootDir, MODEL_FOLDER_NAME)
+
+    private fun dirForTier(tier: OfflineVoiceTier): File = File(voiceRootDir, tier.folderName)
+
+    private fun isTierValid(tier: OfflineVoiceTier): Boolean {
+        val dir = dirForTier(tier)
+        if (!dir.exists() || !dir.isDirectory) return false
+        return File(dir, "am").exists() && File(dir, "conf").exists()
+    }
+
+    fun getInstalledTier(): OfflineVoiceTier? {
+        if (isTierValid(OfflineVoiceTier.HD)) return OfflineVoiceTier.HD
+        if (isTierValid(OfflineVoiceTier.COMPACT)) return OfflineVoiceTier.COMPACT
+        return null
+    }
+
+    fun isVoiceModelInstalled(): Boolean = getInstalledTier() != null
+
+    fun getVoiceModelPath(): String? {
+        val tier = getInstalledTier() ?: return null
+        return dirForTier(tier).absolutePath
+    }
+
+    fun getInstalledSizeBytes(): Long {
+        if (!voiceRootDir.exists()) return 0L
+        return voiceRootDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    fun deleteVoiceModel(): Boolean {
+        if (!voiceRootDir.exists()) return false
+        return voiceRootDir.listFiles()?.all { it.deleteRecursively() } ?: true
+    }
 
     private val downloadClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -36,42 +91,25 @@ class OfflineVoiceModelManager(context: Context) {
             .build()
     }
 
-    fun isVoiceModelInstalled(): Boolean {
-        if (!modelDir.exists() || !modelDir.isDirectory) return false
-        val amDir = File(modelDir, "am")
-        val confDir = File(modelDir, "conf")
-        return amDir.exists() && confDir.exists()
-    }
-
-    fun getVoiceModelPath(): String? = if (isVoiceModelInstalled()) modelDir.absolutePath else null
-
-    fun getInstalledSizeBytes(): Long {
-        if (!modelDir.exists()) return 0L
-        return modelDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-    }
-
-    fun deleteVoiceModel(): Boolean {
-        if (!modelDir.exists()) return false
-        return modelDir.deleteRecursively()
-    }
-
     suspend fun downloadAndInstallVoiceModel(
+        tier: OfflineVoiceTier = OfflineVoiceTier.HD,
         onProgress: (phase: String, progress: Float, detail: String) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
-        val urlCheck = UrlSecurityValidator.validateHttpsUrl(MODEL_DOWNLOAD_URL)
+        val urlCheck = UrlSecurityValidator.validateHttpsUrl(tier.downloadUrl)
         if (!urlCheck.isValid || urlCheck.normalizedUrl == null) {
             return@withContext Result.failure(IllegalArgumentException(urlCheck.error ?: "Invalid voice model URL"))
         }
 
-        val zipFile = File(voiceRootDir, "$MODEL_FOLDER_NAME.zip.part")
-        val extractTempDir = File(voiceRootDir, "${MODEL_FOLDER_NAME}_extract_tmp")
+        val targetDir = dirForTier(tier)
+        val zipFile = File(voiceRootDir, "${tier.folderName}.zip.part")
+        val extractTempDir = File(voiceRootDir, "${tier.folderName}_extract_tmp")
         try {
             extractTempDir.deleteRecursively()
             extractTempDir.mkdirs()
 
             val request = Request.Builder()
                 .url(urlCheck.normalizedUrl)
-                .header("User-Agent", "turnedoff-jarvis/1.2")
+                .header("User-Agent", "turnedoff-jarvis/1.6")
                 .build()
 
             downloadClient.newCall(request).execute().use { resp ->
@@ -100,8 +138,8 @@ class OfflineVoiceModelManager(context: Context) {
                             if (now - lastEmit > 150L || downloaded == totalBytes) {
                                 val pct = if (totalBytes > 0L) (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
                                 val mbDone = String.format(java.util.Locale.US, "%.1f MB", downloaded / (1024.0 * 1024.0))
-                                val mbTotal = if (totalBytes > 0L) String.format(java.util.Locale.US, "%.1f MB", totalBytes / (1024.0 * 1024.0)) else "41 MB"
-                                onProgress("Downloading", pct * 0.85f, "Downloading offline voice pack: $mbDone / $mbTotal")
+                                val mbTotal = if (totalBytes > 0L) String.format(java.util.Locale.US, "%.1f MB", totalBytes / (1024.0 * 1024.0)) else tier.sizeLabel
+                                onProgress("Downloading", pct * 0.85f, "Downloading ${tier.title}: $mbDone / $mbTotal")
                                 lastEmit = now
                             }
                         }
@@ -114,22 +152,21 @@ class OfflineVoiceModelManager(context: Context) {
             unzipSafely(zipFile, extractTempDir)
             zipFile.delete()
 
-            // Locate the extracted root containing am/ and conf/
             val extractedRoot = findModelRoot(extractTempDir)
                 ?: return@withContext Result.failure(IllegalStateException("Voice pack archive structure invalid."))
 
-            if (modelDir.exists()) modelDir.deleteRecursively()
-            if (!extractedRoot.renameTo(modelDir)) {
-                extractedRoot.copyRecursively(modelDir, overwrite = true)
+            if (targetDir.exists()) targetDir.deleteRecursively()
+            if (!extractedRoot.renameTo(targetDir)) {
+                extractedRoot.copyRecursively(targetDir, overwrite = true)
             }
             extractTempDir.deleteRecursively()
 
-            if (!isVoiceModelInstalled()) {
+            if (!isTierValid(tier)) {
                 return@withContext Result.failure(IllegalStateException("Voice pack verification failed after extraction."))
             }
 
-            onProgress("Ready", 1f, "100% Offline Voice Pack installed!")
-            Result.success(modelDir.absolutePath)
+            onProgress("Ready", 1f, "${tier.title} installed!")
+            Result.success(targetDir.absolutePath)
         } catch (ce: CancellationException) {
             zipFile.delete()
             extractTempDir.deleteRecursively()

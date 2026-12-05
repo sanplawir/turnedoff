@@ -3,11 +3,11 @@ package com.turnedoff.app.voice
 import java.util.Locale
 
 /**
- * Normalizes raw ASR transcripts (from Google Neural Speech or Vosk) into clean human intent text:
+ * Normalizes raw ASR transcripts (from Vosk Compact, Vosk HD, or Google Neural) into clean human intent text:
  * - Converts spoken numbers & natural times ("seven in the morning" -> "7:00 am",
  *   "half past six" -> "6:30", "quarter to eight" -> "7:45", "seven thirty at night" -> "7:30 pm").
- * - Repairs common phonetic ASR slips ("you tube" -> "YouTube", "spot if i" -> "Spotify",
- *   "why fi" -> "Wi-Fi", "flash light" -> "flashlight").
+ * - Repairs common small-model phonetic ASR slips on commands ("sit an alarm" / "set in alarm" -> "set an alarm",
+ *   "sit a timer" -> "set a timer", "you tube" -> "YouTube", "spot if i" -> "Spotify", "why fi" -> "Wi-Fi").
  */
 object SpokenTextNormalizer {
 
@@ -27,6 +27,13 @@ object SpokenTextNormalizer {
     )
 
     private val phoneticRepairs = listOf(
+        // Command-verb ASR slip repairs (critical for compact offline models!)
+        Regex("^(?:sit|sat|said|send|sell)\\s+(an?\\s+(?:alarm|timer))\\b", RegexOption.IGNORE_CASE) to "set $1",
+        Regex("\\bset\\s+(?:in|on|and)\\s+(alarm|timer)\\b", RegexOption.IGNORE_CASE) to "set an $1",
+        Regex("^(?:oh\\s+pen|upon|open\\s+up)\\s+([a-z0-9])", RegexOption.IGNORE_CASE) to "open $1",
+        Regex("^(?:turn\\s+of|turn\\s+off\\s+of)\\b", RegexOption.IGNORE_CASE) to "turn off",
+        Regex("\\b(?:a\\s+larm|elarm|all\\s+arm)\\b", RegexOption.IGNORE_CASE) to "alarm",
+        // App & hardware brand repairs
         Regex("\\b(?:you\\s+tube|u\\s+tube|yu\\s*tube)\\b", RegexOption.IGNORE_CASE) to "YouTube",
         Regex("\\b(?:spot\\s+if\\s+i|spot\\s+a\\s+phi|spot\\s+a\\s+fy|spot\\s+if\\s+eye)\\b", RegexOption.IGNORE_CASE) to "Spotify",
         Regex("\\b(?:whats\\s+app|what's\\s+app)\\b", RegexOption.IGNORE_CASE) to "WhatsApp",
@@ -50,22 +57,18 @@ object SpokenTextNormalizer {
         var text = raw.replace(Regex("\\s+"), " ").trim()
         if (text.isEmpty()) return ""
 
-        // 1. Repair common ASR phonetic slips
         for ((pattern, replacement) in phoneticRepairs) {
             text = text.replace(pattern, replacement)
         }
 
-        // 2. Replace "a minute" / "an hour" with "1 minute" / "1 hour"
         text = text.replace(Regex("\\b(?:a|an)\\s+(second|minute|hour)\\b", RegexOption.IGNORE_CASE)) { m ->
             "1 ${m.groupValues[1]}"
         }
 
-        // 3. Convert spoken number words in time/timer/alarm/math contexts
         if (looksNumericOrTemporal(text)) {
             text = replaceSpokenNumberWords(text)
         }
 
-        // 4. Normalize natural clock idioms
         text = text.replace(Regex("\\bnoon\\b", RegexOption.IGNORE_CASE), "12:00 pm")
         text = text.replace(Regex("\\bmidnight\\b", RegexOption.IGNORE_CASE), "12:00 am")
 
@@ -102,8 +105,6 @@ object SpokenTextNormalizer {
     fun replaceSpokenNumberWords(input: String): String {
         var result = input
         for ((word, value) in numberWords) {
-            // Avoid turning normal English article "one" in phrases like "the one" unless near temporal/numeric context,
-            // while safely converting all standalone number words in temporal/math queries
             val regex = Regex("\\b${Regex.escape(word)}\\b", RegexOption.IGNORE_CASE)
             result = result.replace(regex, value.toString())
         }

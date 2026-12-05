@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://sanplawir.github.io/turnedoff/"><strong>Download Website</strong></a> ·
-  <a href="https://github.com/sanplawir/turnedoff/releases/download/v1.5.0/turnedoff-arm64.apk"><strong>Direct APK Download (v1.5.0 · 14.9 MB)</strong></a> ·
+  <a href="https://github.com/sanplawir/turnedoff/releases/download/v1.6.0/turnedoff-arm64.apk"><strong>Direct APK Download (v1.6.0 · 14.9 MB)</strong></a> ·
   <a href="SECURITY.md"><strong>Security Policy</strong></a>
 </p>
 
@@ -19,9 +19,9 @@
 
 ## Key Features
 
-- **Smart Neural Hybrid Voice + Natural Device Control:**
-  - **24/7 Offline Wake Word (`"Jarvis Assemble"`):** Embedded **Vosk Grammar Mode** runs silently in the background with zero beeps.
-  - **High-Accuracy Neural Dictation:** Releases Vosk's `AudioRecord` cleanly after wake so **Google / Android On-Device Neural Speech** transcribes naturally in real time—with automatic seamless fallback to embedded Vosk in Airplane Mode if the device's offline Google pack isn't installed.
+- **0ms Zero-Clip Offline JARVIS Voice + Natural Device Control:**
+  - **24/7 Continuous Warm `AudioRecord` (64ms frames):** Embedded **Vosk Grammar Mode** wakes on `"Jarvis Assemble"` and switches atomically into live dictation with a 95ms chime (zero blocking TTS greeting, zero mic-handover dead zone so first words like `"set an..."` are never clipped).
+  - **High-Accuracy Offline Packs & N-Best Reranking:** Supports both the **HD Accuracy (~125 MB, `vosk-model-en-us-0.22-lgraph`, 7.82% WER)** and **Compact (~41 MB)** packs with `setMaxAlternatives(5)` command reranking and phonetic verb repair.
   - **2-Layer Natural Human Intent Engine (`SpokenTextNormalizer` + Qwen 2.5 Semantic Action Tags):** Only runs **after** summoning JARVIS via `"Jarvis Assemble"` (and enabling the opt-in **Allow JARVIS Device Control** toggle). Understands natural human speech like `"set an alarm for 7 in the morning"`, `"wake me up at half past six tomorrow morning"`, `"five minute timer"`, `"i wanna watch cooking videos on YouTube"`, `"open Spotify"`, `"turn on flashlight"`, `"pause music"`, and `"open Wi-Fi settings"`.
 - **Automatic On-Device Model Detection:** Automatically scans app storage, Downloads, Documents, and MediaStore for existing `.task` / `.bin` / `.litertlm` LLM models (plus a Scoped-Storage-safe folder scanner) and auto-activates your best local model without requiring re-downloads.
 - **Unrestricted Q&A + Instant Math & Auto-Learning Vault:**
@@ -40,15 +40,15 @@
 
 ## Optimization & Size Breakdown
 
-The signed release APK (`turnedoff-arm64.apk`) is optimized to **14.93 MB** (`15,652,324` bytes) with zero bloat:
+The signed release APK (`turnedoff-arm64.apk`) is optimized to **14.93 MB** (`15,656,296` bytes) with zero bloat:
 - R8 code minification + resource shrinking + resource optimization enabled.
 - Single `classes.dex` using native `SQLiteOpenHelper` + FTS5 and custom vector Compose icons (no heavy ORM or icon-pack bloat).
 - Single `arm64-v8a` ABI filter with compressed JNI packaging (`libllm_inference_engine_jni.so` `9.78 MB` + `libvosk.so` `3.11 MB` + `libjnidispatch.so` `40 KB`).
 
-## Release Verification (v1.5.0)
+## Release Verification (v1.6.0)
 
 - **File:** `turnedoff-arm64.apk`
-- **SHA-256:** `064fd5addb1649295dc5a8825f8a155705acfafcca2a47ee0c7bba8287a36415`
+- **SHA-256:** `e2237738fe3d500a168cf0923f9c528fc26f3caf5878288dcaa6cd5957549a1c`
 - **Signing:** 4096-bit RSA, APK Signature Scheme v2 + v3
 
 ## Security & Privacy

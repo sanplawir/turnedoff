@@ -87,7 +87,7 @@ data class AppSettings(
     val jarvisBackgroundEnabled: Boolean = false,
     val jarvisAutoSpeak: Boolean = true,
     val jarvisDeviceControlEnabled: Boolean = false,
-    val jarvisPreferNeuralVoice: Boolean = true
+    val jarvisPreferNeuralVoice: Boolean = false
 )
 
 data class SyncStats(
