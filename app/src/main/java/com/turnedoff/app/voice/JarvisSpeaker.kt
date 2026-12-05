@@ -1,7 +1,7 @@
 package com.turnedoff.app.voice
 
 import android.content.Context
-import android.os.Bundle
+import android.media.AudioAttributes
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
@@ -12,8 +12,10 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * On-device Android TextToSpeech wrapper that streams synchronized live subtitles
- * with strict stale-utterance guards and a completion watchdog so muted/slow OEM TTS
- * engines can NEVER hang or block JARVIS from listening.
+ * with strict stale-utterance guards and a completion watchdog.
+ *
+ * Uses the system's working default English voice with standard AudioAttributes
+ * (never overrides voice with potentially uninstalled stubs or deprecated network keys).
  */
 class JarvisSpeaker(
     context: Context,
@@ -38,19 +40,16 @@ class JarvisSpeaker(
             tts = TextToSpeech(context.applicationContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
                     runCatching {
-                        tts?.language = Locale.US
-                        // Prefer a strictly local offline voice so turning Wi-Fi ON never causes cloud TTS stalls!
-                        val offlineVoice = tts?.voices
-                            ?.filter { voice ->
-                                voice.locale?.language.equals("en", ignoreCase = true) &&
-                                    !voice.isNetworkConnectionRequired &&
-                                    (voice.features == null || !voice.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED))
-                            }
-                            ?.sortedByDescending { it.locale?.country.equals("US", ignoreCase = true) }
-                            ?.firstOrNull()
-                        if (offlineVoice != null) {
-                            tts?.voice = offlineVoice
+                        val langResult = tts?.setLanguage(Locale.US)
+                        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            tts?.setLanguage(Locale.getDefault())
                         }
+                        tts?.setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
                         tts?.setSpeechRate(1.04f)
                         tts?.setPitch(0.96f)
                         attachListener()
@@ -175,10 +174,7 @@ class JarvisSpeaker(
                     lastUtteranceId = id
                 }
                 val queueMode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                val ttsParams = Bundle().apply {
-                    putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "false")
-                }
-                val rc = runCatching { tts?.speak(chunk, queueMode, ttsParams, id) }.getOrDefault(TextToSpeech.ERROR)
+                val rc = runCatching { tts?.speak(chunk, queueMode, null, id) }.getOrDefault(TextToSpeech.ERROR)
                 if (rc == TextToSpeech.SUCCESS) anyQueued = true
             }
 
@@ -189,7 +185,7 @@ class JarvisSpeaker(
             val maxWaitMs = if (anyQueued) {
                 (clean.length * 75L + 2600L).coerceIn(3200L, 26000L)
             } else {
-                2200L
+                1800L
             }
             val wd = Runnable { completeSession(session) }
             watchdogRunnable = wd

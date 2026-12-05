@@ -1,8 +1,8 @@
 {
-  "versionCode": 9,
-  "versionName": "1.6.0",
-  "releaseNotes": "v1.6.0 — 0ms Zero-Clip Instant Voice + HD Offline Speech Pack (~125 MB): (1) Eliminated mic handover lag and clipped first words ('set an...' -> 'alarm'): keeps continuous AudioRecord warm at 64ms chunks, switches atomically from 'Jarvis Assemble' straight into live dictation in < 5ms, and replaces the 1.5s blocking TTS greeting with a 95ms chime so first words are NEVER lost; (2) Upgraded offline recognition accuracy with Vosk N-Best alternative reranking (setMaxAlternatives = 5), phonetic verb repair ('sit an alarm' -> 'set an alarm'), and an optional 1-tap HD Dynamic Large-Graph English pack (~125 MB, 7.82% WER) right inside the JARVIS tab.",
-  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.6.0/turnedoff-arm64.apk",
+  "versionCode": 10,
+  "versionName": "1.6.1",
+  "releaseNotes": "v1.6.1 — Critical Stability, TTS Voice & Speed Hotfix: (1) Fixed silent JARVIS & missing greeting: removed broken deprecated TTS network-synthesis Bundle key and voice override, restored clean Android USAGE_ASSISTANT speech and JARVIS's spoken 'JARVIS online. Listening.' greeting; (2) Fixed app crashes & slow/broken transcription: removed the desktop-class 125 MB lgraph model that caused mobile native OOM crashes and CPU stalls, auto-purges any leftover lgraph model + stale update cache on startup so you never have to clear cache, and switched JarvisVoiceService to START_NOT_STICKY for Android 14+ stability; (3) Restored fast mobile 41 MB Vosk real-time streaming without heavy N-best lattice lag, paired with SpokenTextNormalizer and 2-layer natural human intent device control.",
+  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.6.1/turnedoff-arm64.apk",
   "siteUrl": "https://sanplawir.github.io/turnedoff/",
-  "sha256": "e2237738fe3d500a168cf0923f9c528fc26f3caf5878288dcaa6cd5957549a1c"
+  "sha256": "b37dc5b56f25bba6e076d31a41257beb70446799e37b6636ef280de42652d5cc"
 }

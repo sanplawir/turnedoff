@@ -44,6 +44,9 @@ class TurnedOffApp : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
+        // Auto-clean stale in-app update APKs & any desktop-sized lgraph voice model to prevent startup OOM crashes
+        runCatching { java.io.File(cacheDir, "updates").deleteRecursively() }
+        runCatching { offlineVoiceModelManager.purgeHeavyIncompatibleModels() }
         runCatching { NotificationHelper.ensureChannel(this) }
         runCatching {
             val settings = preferences.settings.value

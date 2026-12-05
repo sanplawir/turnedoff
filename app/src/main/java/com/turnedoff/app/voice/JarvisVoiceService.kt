@@ -10,8 +10,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.media.AudioManager
-import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -234,14 +232,14 @@ class JarvisVoiceService : Service() {
         if (action == ACTION_PAUSE_FOR_INAPP) {
             (application as? TurnedOffApp)?.voskEngine?.stop()
             stopSystemSpeechRecognitionInternal()
-            return if (isBackgroundMode) START_STICKY else START_NOT_STICKY
+            return START_NOT_STICKY
         }
 
         if (action == ACTION_RESUME_AFTER_INAPP) {
             if (isBackgroundMode && currentMode != JarvisMode.SPEAKING && currentMode != JarvisMode.THINKING) {
                 transitionToWakeStandby(keepOverlayVisible = false)
             }
-            return if (isBackgroundMode) START_STICKY else START_NOT_STICKY
+            return START_NOT_STICKY
         }
 
         val hasMic = ContextCompat.checkSelfPermission(
@@ -304,7 +302,8 @@ class JarvisVoiceService : Service() {
             }
         }
 
-        return if (isBackgroundMode) START_STICKY else START_NOT_STICKY
+        // Always START_NOT_STICKY on Android 14+ so OS never illegally cold-restarts a microphone FGS in background!
+        return START_NOT_STICKY
     }
 
     private fun startForegroundSafe(): Boolean {
@@ -359,55 +358,25 @@ class JarvisVoiceService : Service() {
     private fun summonJarvisOverlay(trailingCommand: String) {
         mainHandler.removeCallbacks(hideOverlayRunnable)
         activeQuestionJob?.cancel()
+        pauseAllRecognition()
         latestPartialText = ""
         isPopupSummoned = true
 
         if (trailingCommand.isNotBlank()) {
-            pauseAllRecognition()
             overlayManager?.show(JarvisMode.THINKING, "Heard: \"$trailingCommand\"")
             handleUserSpokenQuestion(trailingCommand)
             return
         }
 
-        val app = application as? TurnedOffApp
-        val modelPath = app?.offlineVoiceModelManager?.getVoiceModelPath()
-        val preferNeural = app?.preferences?.settings?.value?.jarvisPreferNeuralVoice == true
-
-        // Instant Zero-Clip Wake: skip slow 1.5s spoken TTS greeting so we NEVER miss the user's first word ("set an...")!
-        playWakeChime()
-
-        if (!preferNeural && modelPath != null && app != null) {
-            // Vosk is ALREADY running continuously in COMMAND_DICTATION mode (0ms handover gap!)
-            stopSystemSpeechRecognitionInternal()
-            speaker?.stop()
-            usingVosk = true
-            currentMode = JarvisMode.COMMAND_LISTENING
-            val promptMsg = "Listening... speak now!"
-            JarvisStateBus.update {
-                it.copy(
-                    mode = JarvisMode.COMMAND_LISTENING,
-                    liveSubtitle = promptMsg,
-                    engineStatus = "Instant Offline Listening Active"
-                )
+        val greeting = "JARVIS online. Listening."
+        currentMode = JarvisMode.SPEAKING
+        JarvisStateBus.update { it.copy(mode = JarvisMode.SPEAKING, liveSubtitle = greeting) }
+        overlayManager?.show(JarvisMode.SPEAKING, greeting)
+        speaker?.speak(greeting) {
+            if (!isDestroyed) {
+                beginCommandListening()
             }
-            overlayManager?.show(JarvisMode.COMMAND_LISTENING, promptMsg)
-            // Ensure engine is started cleanly if summoned manually via notification/button rather than wake phrase
-            app.voskEngine.start(modelPath, VoskOfflineVoiceEngine.ListenMode.COMMAND_DICTATION, voskListener)
-        } else {
-            pauseAllRecognition()
-            beginCommandListening()
         }
-    }
-
-    private fun playWakeChime() {
-        Thread({
-            runCatching {
-                val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55)
-                tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 95)
-                Thread.sleep(115L)
-                tg.release()
-            }
-        }, "jarvis-chime").start()
     }
 
     private fun beginCommandListening() {

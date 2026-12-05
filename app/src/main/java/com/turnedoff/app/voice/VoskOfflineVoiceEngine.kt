@@ -16,16 +16,12 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.sqrt
 
 /**
- * 100% offline streaming speech engine powered by embedded Vosk + persistent AudioRecord.
+ * Fast, lightweight 100% offline streaming speech engine powered by Vosk + persistent AudioRecord.
  *
- * v1.6.0 Zero-Clip & N-Best Accuracy Architecture:
- * - Zero mic teardown on wake -> dictation: keeps AudioRecord streaming at 64ms frame size (1024 shorts)
- *   so switching from WAKE_PHRASE to COMMAND_DICTATION happens in < 5ms without ever clipping
- *   the user's first spoken words ("set an...", "open...", etc.).
- * - Instant non-paused wake transition when no TTS greeting blocks the mic, plus trailing wake-echo stripping.
- * - N-Best alternatives (setMaxAlternatives = 5) on dictation Recognizer so acoustic ambiguities
- *   ("sit an alarm" vs "set an alarm") auto-rerank cleanly to valid commands & real words.
- * - Tuned Vosk endpointer delays + clean 1.35s post-speech silence submit.
+ * - Runs mobile-optimized vosk-model-small-en-us-0.15 strictly on a background worker thread.
+ * - Uses Vosk Grammar Mode for WAKE_PHRASE ("Jarvis Assemble") and fast default full-vocabulary
+ *   streaming for COMMAND_DICTATION (no heavy lattice N-best expansion that stalls mobile CPUs).
+ * - Keeps AudioRecord continuously open across wake -> greeting -> dictation transitions (< 5ms unpause).
  */
 class VoskOfflineVoiceEngine(
     private val context: Context
@@ -66,22 +62,17 @@ class VoskOfflineVoiceEngine(
         }
 
         synchronized(lock) {
-            val prevListener = activeListener.getAndSet(listener)
-            val prevMode = currentMode.getAndSet(mode)
-            val wasPaused = isPaused.getAndSet(false)
+            activeListener.set(listener)
+            currentMode.set(mode)
             forceSubmitFlag.set(false)
+            isPaused.set(false)
+            sessionGeneration.incrementAndGet()
 
             if (isRunning.get() && workerThread?.isAlive == true && loadedModelPath == modelPath) {
-                // Keep already-accumulated frames when wake automatically transitioned into COMMAND_DICTATION!
-                val alreadyActiveSameStream = (prevMode == mode && prevListener === listener && !wasPaused)
-                if (!alreadyActiveSameStream) {
-                    sessionGeneration.incrementAndGet()
-                }
                 listener.onEngineReady(mode)
                 return true
             }
 
-            sessionGeneration.incrementAndGet()
             stopAndJoinLocked()
             isRunning.set(true)
             val thread = Thread({ runAudioLoop(modelPath) }, "jarvis-vosk-audio")
@@ -179,16 +170,13 @@ class VoskOfflineVoiceEngine(
             }.getOrElse {
                 Recognizer(activeModel, SAMPLE_RATE.toFloat())
             }
-            dictationRecognizer = Recognizer(activeModel, SAMPLE_RATE.toFloat()).apply {
-                runCatching { setMaxAlternatives(5) }
-                runCatching { setEndpointerDelays(1.6f, 0.9f, 15.0f) }
-            }
+            // Fast default single-best mobile decoder (zero N-best CPU stall, clean "text" JSON)
+            dictationRecognizer = Recognizer(activeModel, SAMPLE_RATE.toFloat())
 
             audioRecord.startRecording()
             activeListener.get()?.onEngineReady(currentMode.get())
 
-            // 1024 shorts = 64ms per chunk at 16 kHz (2x snappier live streaming than 2048!)
-            val buffer = ShortArray(1024)
+            val buffer = ShortArray(2048)
             var lastMode = currentMode.get()
             var lastGeneration = sessionGeneration.get()
             var dictationStartMs = System.currentTimeMillis()
@@ -202,27 +190,11 @@ class VoskOfflineVoiceEngine(
             while (isRunning.get() && !Thread.currentThread().isInterrupted) {
                 val read = audioRecord.read(buffer, 0, buffer.size)
                 if (read <= 0) {
-                    Thread.sleep(12L)
+                    Thread.sleep(20L)
                     continue
                 }
 
-                // Always honor mode/generation switch immediately even before unpausing
-                val modeNow = currentMode.get()
-                val genNow = sessionGeneration.get()
-                if (modeNow != lastMode || genNow != lastGeneration) {
-                    wakeRecognizer.reset()
-                    dictationRecognizer.reset()
-                    accumulatedDictation.setLength(0)
-                    lastPartialText = ""
-                    hasHeardSpeechInDictation = false
-                    lastSpeechDetectedMs = 0L
-                    dictationStartMs = System.currentTimeMillis()
-                    forceSubmitFlag.set(false)
-                    lastMode = modeNow
-                    lastGeneration = genNow
-                    activeListener.get()?.onEngineReady(modeNow)
-                }
-
+                // While JARVIS speaks via TTS, drain mic buffer so JARVIS never hears himself
                 if (isPaused.get()) {
                     if (lastLevelEmitMs == 0L || System.currentTimeMillis() - lastLevelEmitMs > 180L) {
                         lastLevelEmitMs = System.currentTimeMillis()
@@ -233,10 +205,26 @@ class VoskOfflineVoiceEngine(
 
                 val now = System.currentTimeMillis()
                 val rms = computeRms(buffer, read)
-                if (now - lastLevelEmitMs >= 75L) {
+                if (now - lastLevelEmitMs >= 90L) {
                     lastLevelEmitMs = now
-                    val normLevel = (rms / 2200.0).toFloat().coerceIn(0f, 1f)
+                    val normLevel = (rms / 2400.0).toFloat().coerceIn(0f, 1f)
                     activeListener.get()?.onMicLevel(normLevel)
+                }
+
+                val modeNow = currentMode.get()
+                val genNow = sessionGeneration.get()
+                if (modeNow != lastMode || genNow != lastGeneration) {
+                    wakeRecognizer.reset()
+                    dictationRecognizer.reset()
+                    accumulatedDictation.setLength(0)
+                    lastPartialText = ""
+                    hasHeardSpeechInDictation = false
+                    lastSpeechDetectedMs = 0L
+                    dictationStartMs = now
+                    forceSubmitFlag.set(false)
+                    lastMode = modeNow
+                    lastGeneration = genNow
+                    activeListener.get()?.onEngineReady(modeNow)
                 }
 
                 if (modeNow == ListenMode.WAKE_PHRASE) {
@@ -247,64 +235,39 @@ class VoskOfflineVoiceEngine(
                         extractJsonField(wakeRecognizer.partialResult, "partial")
                     }
 
-                    if (text.isNotBlank() && now - lastWakeTriggerMs > 1800L) {
+                    if (text.isNotBlank() && now - lastWakeTriggerMs > 2000L) {
                         val match = WakePhraseMatcher.match(text)
                         if (match.matched) {
                             lastWakeTriggerMs = now
                             wakeRecognizer.reset()
                             dictationRecognizer.reset()
-                            accumulatedDictation.setLength(0)
-                            lastPartialText = ""
-                            hasHeardSpeechInDictation = false
-                            lastSpeechDetectedMs = 0L
-                            forceSubmitFlag.set(false)
-
-                            if (match.trailingCommand.isNotBlank()) {
-                                isPaused.set(true)
-                                activeListener.get()?.onWakePhraseDetected(match.trailingCommand)
-                            } else {
-                                // Switch STRAIGHT to COMMAND_DICTATION in the very same loop iteration
-                                // with ZERO pause so the user's first words ("set an alarm") are NEVER dropped!
-                                dictationStartMs = now
-                                currentMode.set(ListenMode.COMMAND_DICTATION)
-                                lastMode = ListenMode.COMMAND_DICTATION
-                                sessionGeneration.incrementAndGet()
-                                lastGeneration = sessionGeneration.get()
-                                isPaused.set(false)
-                                activeListener.get()?.onWakePhraseDetected("")
-                                activeListener.get()?.onEngineReady(ListenMode.COMMAND_DICTATION)
-                            }
+                            isPaused.set(true)
+                            activeListener.get()?.onWakePhraseDetected(match.trailingCommand)
                         }
                     }
                 } else {
-                    // COMMAND_DICTATION mode: full-vocabulary + N-Best reranked real-time streaming
                     val isFinal = dictationRecognizer.acceptWaveForm(buffer, read)
 
                     if (isFinal) {
-                        val segment = extractBestTranscript(dictationRecognizer.result)
+                        val segment = stripWakePrefixIfPresent(extractJsonField(dictationRecognizer.result, "text"))
                         if (segment.isNotBlank()) {
-                            val cleanSegment = stripWakePrefixIfPresent(segment)
-                            if (cleanSegment.isNotBlank()) {
-                                if (accumulatedDictation.isNotEmpty()) accumulatedDictation.append(' ')
-                                accumulatedDictation.append(cleanSegment)
-                                hasHeardSpeechInDictation = true
-                                lastSpeechDetectedMs = now
-                                lastPartialText = ""
-                                val normalizedPartial = SpokenTextNormalizer.normalize(accumulatedDictation.toString())
-                                activeListener.get()?.onDictationPartial(normalizedPartial.ifBlank { accumulatedDictation.toString() })
-                            }
+                            if (accumulatedDictation.isNotEmpty()) accumulatedDictation.append(' ')
+                            accumulatedDictation.append(segment)
+                            hasHeardSpeechInDictation = true
+                            lastSpeechDetectedMs = now
+                            lastPartialText = ""
+                            val normalized = SpokenTextNormalizer.normalize(accumulatedDictation.toString())
+                            activeListener.get()?.onDictationPartial(normalized.ifBlank { accumulatedDictation.toString() })
                         }
                     } else {
                         val partial = stripWakePrefixIfPresent(extractJsonField(dictationRecognizer.partialResult, "partial"))
-                        if (partial.isNotBlank()) {
+                        if (partial.isNotBlank() && partial != lastPartialText) {
+                            lastPartialText = partial
                             hasHeardSpeechInDictation = true
                             lastSpeechDetectedMs = now
-                            if (partial != lastPartialText) {
-                                lastPartialText = partial
-                                val combined = buildCombinedTranscript(accumulatedDictation.toString(), partial)
-                                val normalizedPartial = SpokenTextNormalizer.normalize(combined).ifBlank { combined }
-                                activeListener.get()?.onDictationPartial(normalizedPartial)
-                            }
+                            val combined = buildCombinedTranscript(accumulatedDictation.toString(), partial)
+                            val normalized = SpokenTextNormalizer.normalize(combined).ifBlank { combined }
+                            activeListener.get()?.onDictationPartial(normalized)
                         } else if (hasHeardSpeechInDictation && rms > SPEECH_RMS_THRESHOLD) {
                             lastSpeechDetectedMs = now
                         }
@@ -319,7 +282,7 @@ class VoskOfflineVoiceEngine(
                     val timedOutNoSpeech = !hasHeardSpeechInDictation && elapsedTotal >= NO_SPEECH_TIMEOUT_MS
 
                     if (forcedSubmit || doneSpeaking || timedOutWithSpeech) {
-                        val tail = stripWakePrefixIfPresent(extractBestTranscript(dictationRecognizer.finalResult))
+                        val tail = stripWakePrefixIfPresent(extractJsonField(dictationRecognizer.finalResult, "text"))
                         val full = buildCombinedTranscript(
                             accumulatedDictation.toString(),
                             tail.ifBlank { lastPartialText }
@@ -384,8 +347,8 @@ class VoskOfflineVoiceEngine(
 
     companion object {
         private const val SAMPLE_RATE = 16000
-        private const val SPEECH_RMS_THRESHOLD = 320.0
-        private const val DICTATION_SILENCE_MS = 1350L
+        private const val SPEECH_RMS_THRESHOLD = 350.0
+        private const val DICTATION_SILENCE_MS = 1450L
         private const val MAX_DICTATION_MS = 16000L
         private const val NO_SPEECH_TIMEOUT_MS = 9500L
 
@@ -412,34 +375,6 @@ class VoskOfflineVoiceEngine(
             if (jsonText.isNullOrBlank()) return ""
             return runCatching {
                 JSONObject(jsonText).optString(field, "").trim()
-            }.getOrDefault("")
-        }
-
-        /**
-         * Reranks Vosk N-best alternatives JSON (`{"alternatives":[{"text":"...","confidence":...}, ...]}`)
-         * preferring alternatives that match valid Device Control commands or deterministic math,
-         * and falling back cleanly to `"text"` or the top alternative.
-         */
-        internal fun extractBestTranscript(jsonText: String?): String {
-            if (jsonText.isNullOrBlank()) return ""
-            return runCatching {
-                val obj = JSONObject(jsonText)
-                val alts = obj.optJSONArray("alternatives")
-                if (alts != null && alts.length() > 0) {
-                    val candidates = mutableListOf<String>()
-                    for (i in 0 until alts.length()) {
-                        val t = alts.optJSONObject(i)?.optString("text", "")?.trim().orEmpty()
-                        if (t.isNotBlank()) candidates += t
-                    }
-                    if (candidates.isNotEmpty()) {
-                        // Prefer any alternative that cleanly parses into an explicit Device Control command
-                        candidates.firstOrNull { candidate ->
-                            JarvisDeviceCommandExecutor.parseCommand(stripWakePrefixIfPresent(candidate)) != null
-                        }?.let { return@runCatching it }
-                        return@runCatching candidates.first()
-                    }
-                }
-                obj.optString("text", "").trim()
             }.getOrDefault("")
         }
 

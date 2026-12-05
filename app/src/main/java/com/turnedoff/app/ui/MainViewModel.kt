@@ -25,7 +25,6 @@ import com.turnedoff.app.voice.JarvisMode
 import com.turnedoff.app.voice.JarvisStateBus
 import com.turnedoff.app.voice.JarvisVoiceService
 import com.turnedoff.app.voice.JarvisVoiceState
-import com.turnedoff.app.voice.OfflineVoiceTier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,7 +66,6 @@ data class MainUiState(
     val isScanningModels: Boolean = false,
     val jarvisVoiceState: JarvisVoiceState = JarvisVoiceState(),
     val isOfflineVoicePackInstalled: Boolean = false,
-    val installedVoiceTier: OfflineVoiceTier? = null,
     val offlineVoicePackBytes: Long = 0L,
     val isDownloadingVoicePack: Boolean = false,
     val voicePackProgress: Float = 0f,
@@ -271,8 +269,7 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                 val queue = db.getAllQueuedQueries()
                 val installedModels = modelManager.listInstalledModels()
                 val modelsSize = installedModels.sumOf { it.sizeBytes }
-                val voicePackTier = offlineVoiceModelManager.getInstalledTier()
-                val voicePackReady = voicePackTier != null
+                val voicePackReady = offlineVoiceModelManager.isVoiceModelInstalled()
                 val voicePackBytes = offlineVoiceModelManager.getInstalledSizeBytes()
 
                 // Clear stale activeModelPath if model file was removed externally
@@ -307,7 +304,6 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                         installedModels = installedModels,
                         modelsSizeBytes = modelsSize,
                         isOfflineVoicePackInstalled = voicePackReady,
-                        installedVoiceTier = voicePackTier,
                         offlineVoicePackBytes = voicePackBytes,
                         statusBanner = autoDetectedBanner ?: it.statusBanner
                     )
@@ -453,7 +449,7 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
         prefs.setJarvisBackgroundEnabled(enabled)
         if (enabled) {
             if (!offlineVoiceModelManager.isVoiceModelInstalled() && _uiState.value.networkStatus.isOnline && !_uiState.value.isDownloadingVoicePack) {
-                downloadOfflineVoicePack(tier = OfflineVoiceTier.HD, autoRestartBackground = true)
+                downloadOfflineVoicePack(autoRestartBackground = true)
             }
             runCatching { JarvisVoiceService.startBackground(app) }
                 .onFailure { showBanner("Enable Microphone permission to run JARVIS in the background.") }
@@ -463,13 +459,10 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
         }
     }
 
-    fun downloadOfflineVoicePack(
-        tier: OfflineVoiceTier = OfflineVoiceTier.HD,
-        autoRestartBackground: Boolean = false
-    ) {
+    fun downloadOfflineVoicePack(autoRestartBackground: Boolean = false) {
         if (_uiState.value.isDownloadingVoicePack) return
         if (!_uiState.value.networkStatus.isOnline) {
-            showBanner("Connect to Wi-Fi or data once to download ${tier.title}.")
+            showBanner("Connect to Wi-Fi or data once to download the 41 MB Offline Voice Pack.")
             return
         }
         voicePackJob = viewModelScope.launch {
@@ -477,10 +470,10 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                 it.copy(
                     isDownloadingVoicePack = true,
                     voicePackProgress = 0f,
-                    voicePackStatusText = "Starting ${tier.title}..."
+                    voicePackStatusText = "Starting offline voice pack download (~41 MB)..."
                 )
             }
-            val result = offlineVoiceModelManager.downloadAndInstallVoiceModel(tier = tier) { _, pct, detail ->
+            val result = offlineVoiceModelManager.downloadAndInstallVoiceModel { _, pct, detail ->
                 _uiState.update {
                     it.copy(voicePackProgress = pct, voicePackStatusText = detail)
                 }
@@ -490,7 +483,7 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
             }
             if (result.isSuccess) {
                 app.voskEngine.shutdown()
-                showBanner("${tier.title} ready for instant 100% offline voice!")
+                showBanner("100% Offline Voice Pack installed! Fast real-time voice ready offline & online.")
                 refreshAllState()
                 if (autoRestartBackground || prefs.settings.value.jarvisBackgroundEnabled) {
                     runCatching { JarvisVoiceService.startBackground(app) }
