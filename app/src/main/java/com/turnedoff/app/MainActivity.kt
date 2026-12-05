@@ -326,6 +326,9 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                         }
                     },
                     onStopVoice = vm::stopInAppVoice,
+                    onDownloadOfflineVoicePack = { vm.downloadOfflineVoicePack(autoRestartBackground = false) },
+                    onCancelVoicePackDownload = vm::cancelVoicePackDownload,
+                    onDeleteOfflineVoicePack = vm::deleteOfflineVoicePack,
                     onRequestMicPermission = { requestMicThen {} },
                     onRequestOverlayPermission = { openOverlaySettings() },
                     onRequestNotificationPermission = {

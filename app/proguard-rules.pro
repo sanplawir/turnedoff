@@ -19,6 +19,16 @@
 -keep class com.google.mediapipe.** { *; }
 -dontwarn com.google.mediapipe.**
 
+# Keep Vosk offline STT & JNA native bindings intact
+-keep class org.vosk.** { *; }
+-keep class com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.Library { *; }
+-keep class * implements com.sun.jna.Structure$ByReference { *; }
+-keep class * implements com.sun.jna.Structure$ByValue { *; }
+-keep class * extends com.sun.jna.Structure { *; }
+-dontwarn org.vosk.**
+-dontwarn com.sun.jna.**
+
 # Keep Kotlin Coroutines Main dispatcher service cleanly
 -keep class kotlinx.coroutines.android.AndroidDispatcherFactory { *; }
 -keep class kotlinx.coroutines.android.AndroidExceptionPreHandler { *; }

@@ -128,11 +128,12 @@ fun AskScreen(
             }
         }
 
-        // Live In-App JARVIS Robot Orb + Speaking Subtitle Bar
+        // Live In-App JARVIS Robot Orb + Speaking/Dictation Subtitle Bar
         val voice = state.jarvisVoiceState
         val showVoiceRibbon = voice.mode == JarvisMode.COMMAND_LISTENING ||
             voice.mode == JarvisMode.SPEAKING ||
-            voice.mode == JarvisMode.THINKING
+            voice.mode == JarvisMode.THINKING ||
+            (voice.mode == JarvisMode.IDLE && voice.liveSubtitle.isNotBlank())
         if (showVoiceRibbon) {
             Row(
                 modifier = Modifier
@@ -154,9 +155,9 @@ fun AskScreen(
                     Text(
                         text = when (voice.mode) {
                             JarvisMode.SPEAKING -> "JARVIS SPEAKING"
-                            JarvisMode.COMMAND_LISTENING -> "JARVIS LISTENING"
+                            JarvisMode.COMMAND_LISTENING -> if (state.isOfflineVoicePackInstalled) "JARVIS LISTENING (100% OFFLINE)" else "JARVIS LISTENING"
                             JarvisMode.THINKING -> "JARVIS THINKING"
-                            else -> "JARVIS"
+                            else -> "JARVIS VOICE"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (voice.mode == JarvisMode.SPEAKING) TurnedOffColors.Emerald else TurnedOffColors.Cyan
@@ -165,7 +166,7 @@ fun AskScreen(
                         text = voice.liveSubtitle.ifBlank { "Processing..." },
                         style = MaterialTheme.typography.bodyMedium,
                         color = TurnedOffColors.TextPrimary,
-                        maxLines = 3,
+                        maxLines = 4,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -175,7 +176,11 @@ fun AskScreen(
                     shape = RoundedCornerShape(50),
                     border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Coral.copy(alpha = 0.7f))
                 ) {
-                    Text("Stop", style = MaterialTheme.typography.labelSmall, color = TurnedOffColors.Coral)
+                    Text(
+                        text = if (voice.mode == JarvisMode.IDLE) "Dismiss" else "Stop",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TurnedOffColors.Coral
+                    )
                 }
             }
         }

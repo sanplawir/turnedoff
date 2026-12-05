@@ -15,17 +15,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.turnedoff.app.ai.ModelManager
 import com.turnedoff.app.ui.MainUiState
 import com.turnedoff.app.ui.components.JarvisRobotOrbCompose
 import com.turnedoff.app.ui.components.StatusPill
@@ -43,6 +46,9 @@ fun JarvisGuideScreen(
     onTalkInAppNow: () -> Unit,
     onSummonFloatingJarvis: () -> Unit,
     onStopVoice: () -> Unit,
+    onDownloadOfflineVoicePack: () -> Unit,
+    onCancelVoicePackDownload: () -> Unit,
+    onDeleteOfflineVoicePack: () -> Unit,
     onRequestMicPermission: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
@@ -72,16 +78,25 @@ fun JarvisGuideScreen(
                 JarvisRobotOrbCompose(mode = voice.mode, size = 86.dp)
 
                 Text(
-                    text = "JARVIS Voice Companion",
+                    text = "JARVIS Offline Voice",
                     style = MaterialTheme.typography.titleLarge,
                     color = TurnedOffColors.TextPrimary
                 )
 
                 val (pillLabel, pillAccent, pillBg) = when (voice.mode) {
                     JarvisMode.SPEAKING -> Triple("SPEAKING", TurnedOffColors.Emerald, TurnedOffColors.EmeraldDim)
-                    JarvisMode.COMMAND_LISTENING -> Triple("LISTENING TO YOU", TurnedOffColors.Cyan, TurnedOffColors.CyanDim)
+                    JarvisMode.COMMAND_LISTENING -> Triple(
+                        if (state.isOfflineVoicePackInstalled) "LISTENING 100% OFFLINE" else "LISTENING",
+                        TurnedOffColors.Cyan,
+                        TurnedOffColors.CyanDim
+                    )
                     JarvisMode.THINKING -> Triple("THINKING", TurnedOffColors.Amber, TurnedOffColors.AmberDim)
-                    JarvisMode.WAKE_LISTENING -> Triple("BACKGROUND ACTIVE · SAY \"JARVIS ASSEMBLE\"", TurnedOffColors.Emerald, TurnedOffColors.EmeraldDim)
+                    JarvisMode.WAKE_LISTENING -> Triple(
+                        if (state.isOfflineVoicePackInstalled) "OFFLINE STANDBY · SAY \"JARVIS ASSEMBLE\""
+                        else "STANDBY · SAY \"JARVIS ASSEMBLE\"",
+                        TurnedOffColors.Emerald,
+                        TurnedOffColors.EmeraldDim
+                    )
                     JarvisMode.IDLE -> Triple(
                         if (voice.isBackgroundRunning) "BACKGROUND STANDBY" else "BACKGROUND OFF",
                         TurnedOffColors.TextSecondary,
@@ -151,6 +166,87 @@ fun JarvisGuideScreen(
             }
         }
 
+        // Embedded 100% Offline Voice Pack (Vosk) Card
+        item(key = "offline_voice_pack") {
+            GuideCard(title = "100% Offline Speech Engine (Vosk · ~41 MB)") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (state.isOfflineVoicePackInstalled) "Offline English Voice Pack Installed"
+                            else "Install for True Airplane-Mode Voice",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = TurnedOffColors.TextPrimary
+                        )
+                        Text(
+                            text = if (state.isOfflineVoicePackInstalled) {
+                                "${ModelManager.formatBytes(state.offlineVoicePackBytes)} on device · Continuous wake phrase & live dictation with zero internet or Google servers."
+                            } else {
+                                "One-time ~41 MB download. Enables continuous offline \"Jarvis Assemble\" wake-word detection and live word-by-word dictation even in complete Airplane Mode."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TurnedOffColors.TextSecondary
+                        )
+                    }
+                    if (state.isOfflineVoicePackInstalled) {
+                        StatusPill(label = "OFFLINE READY", accent = TurnedOffColors.Emerald, background = TurnedOffColors.EmeraldDim)
+                    }
+                }
+
+                if (state.isDownloadingVoicePack) {
+                    LinearProgressIndicator(
+                        progress = { state.voicePackProgress },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = TurnedOffColors.Cyan,
+                        trackColor = TurnedOffColors.SurfaceElevated
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = state.voicePackStatusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TurnedOffColors.Cyan,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onCancelVoicePackDownload) {
+                            Text("Cancel", color = TurnedOffColors.Coral)
+                        }
+                    }
+                } else if (!state.isOfflineVoicePackInstalled) {
+                    Button(
+                        onClick = onDownloadOfflineVoicePack,
+                        enabled = state.networkStatus.isOnline,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TurnedOffColors.Emerald,
+                            contentColor = TurnedOffColors.Canvas
+                        )
+                    ) {
+                        Text(
+                            text = if (state.networkStatus.isOnline) "Install Offline Voice Pack (~41 MB)"
+                            else "Connect to Wi-Fi Once to Install Voice Pack",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onDeleteOfflineVoicePack,
+                        shape = RoundedCornerShape(10.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Border)
+                    ) {
+                        Text("Remove Offline Voice Pack", color = TurnedOffColors.TextSecondary, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
         // Background Wake-Phrase Toggle Card
         item(key = "jarvis_controls") {
             GuideCard(title = "Voice & Background Controls") {
@@ -166,7 +262,7 @@ fun JarvisGuideScreen(
                             color = TurnedOffColors.TextPrimary
                         )
                         Text(
-                            text = "Listen for \"Jarvis Assemble\" even outside the app and pop up the floating robot orb with live subtitles.",
+                            text = "Listen continuously for \"Jarvis Assemble\" even offline and outside the app, popping up the floating robot orb with live subtitles.",
                             style = MaterialTheme.typography.labelSmall,
                             color = TurnedOffColors.TextSecondary
                         )
@@ -193,7 +289,7 @@ fun JarvisGuideScreen(
                             color = TurnedOffColors.TextPrimary
                         )
                         Text(
-                            text = "Read JARVIS voice answers aloud with synchronized subtitles.",
+                            text = "Read JARVIS voice answers aloud with synchronized live subtitles.",
                             style = MaterialTheme.typography.labelSmall,
                             color = TurnedOffColors.TextSecondary
                         )
@@ -215,7 +311,7 @@ fun JarvisGuideScreen(
             GuideCard(title = "Quick Permission Setup") {
                 PermissionRow(
                     title = "1. Microphone Access",
-                    detail = "Needed so JARVIS can hear your questions and \"Jarvis Assemble\".",
+                    detail = "Needed so JARVIS can hear your voice dictation and \"Jarvis Assemble\".",
                     granted = hasMicPermission,
                     actionLabel = "Grant Mic",
                     onClick = onRequestMicPermission
@@ -229,7 +325,7 @@ fun JarvisGuideScreen(
                 )
                 PermissionRow(
                     title = "3. Notifications (Optional)",
-                    detail = "Shows quick Pause/Turn Off controls while background JARVIS is active.",
+                    detail = "Shows quick Summon / Turn Off controls while background JARVIS is active.",
                     granted = hasNotificationPermission,
                     actionLabel = "Allow Alerts",
                     onClick = onRequestNotificationPermission
@@ -239,31 +335,31 @@ fun JarvisGuideScreen(
 
         // Complete In-App Instructions
         item(key = "jarvis_instructions") {
-            GuideCard(title = "How to Use JARVIS (Instructions)") {
+            GuideCard(title = "How to Use JARVIS Offline (Instructions)") {
                 InstructionStep(
                     number = "1",
-                    heading = "Summon JARVIS Anywhere with Voice",
-                    body = "Toggle \"Run JARVIS in Background\" ON above. From any screen, say \"Jarvis Assemble\" (or ask in one breath: \"Jarvis Assemble, what is 25 times 4?\"). A small animated robot orb pops up, speaks back, and displays live subtitles."
+                    heading = "Install the 41 MB Offline Voice Pack (Once)",
+                    body = "Tap \"Install Offline Voice Pack\" above while connected to Wi-Fi. Unlike cloud voice assistants, turnedoff runs Vosk speech recognition 100% locally on your phone's CPU—zero internet, zero beeps, and zero timeouts even in Airplane Mode."
                 )
                 InstructionStep(
                     number = "2",
-                    heading = "Ask Any Question — Zero Restrictions",
-                    body = "Ask simple math (\"1 + 1\", \"15% of 240\", \"sqrt(144)\"), local time/date, science, history, coding, or recent news. When you are ONLINE, JARVIS searches Wikipedia, DuckDuckGo, and News automatically—and permanently saves what it learns into your local offline vault!"
+                    heading = "Summon JARVIS Anywhere with \"Jarvis Assemble\"",
+                    body = "Grant Microphone + Floating Robot Overlay permissions, then toggle \"Run JARVIS in Background\" ON. From any screen—even offline—say \"Jarvis Assemble\" (or ask in one breath: \"Jarvis Assemble, what is 25 times 4?\"). The animated robot orb pops up immediately and speaks back with live subtitles."
                 )
                 InstructionStep(
                     number = "3",
-                    heading = "Unlock Full Offline Thinking & Reasoning",
-                    body = "Go to the Models tab and download Qwen 2.5 (0.5B Compact ~520 MB or 1.5B Standard ~1.5 GB) over Wi-Fi. With a local LLM active, JARVIS thinks and reasons independently on any topic completely offline—while never inventing live scores, weather, or breaking news (offering Queue for Next Sync instead)."
+                    heading = "Live Offline Voice Dictation in Ask Tab",
+                    body = "Tap the glowing Mic icon next to the chat box anytime. Watch your spoken words appear live as you speak—pause for 1.5 seconds and JARVIS answers automatically."
                 )
                 InstructionStep(
                     number = "4",
-                    heading = "Make Voice Work 100% Offline (Android Tip)",
-                    body = "For offline voice recognition in Airplane Mode, open Android Settings -> System -> Languages -> Voice input -> Offline speech recognition -> download English (US). Android Text-to-Speech already speaks offline automatically."
+                    heading = "Unlock Deep Independent Offline Thinking",
+                    body = "Go to the Models tab and download Qwen 2.5 1.5B (Recommended) or 0.5B over Wi-Fi so JARVIS understands depth, multi-turn follow-ups, coding, science, and everyday advice completely offline—while never inventing live breaking news."
                 )
                 InstructionStep(
                     number = "5",
                     heading = "Battery & Privacy Control",
-                    body = "You stay in full control: turn Background JARVIS OFF anytime using the switch above or the \"Turn Off\" button in your notification bar. Your chats and vault stay 100% private on your phone."
+                    body = "Turn Background JARVIS OFF anytime using the switch above or the \"Turn Off\" button in your notification bar. All audio is processed strictly in RAM on your phone and never uploaded."
                 )
             }
         }

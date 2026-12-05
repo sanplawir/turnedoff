@@ -58,7 +58,12 @@ data class MainUiState(
     val statusBanner: String? = null,
     val availableUpdate: AppUpdateInfo? = null,
     val isCheckingUpdate: Boolean = false,
-    val jarvisVoiceState: JarvisVoiceState = JarvisVoiceState()
+    val jarvisVoiceState: JarvisVoiceState = JarvisVoiceState(),
+    val isOfflineVoicePackInstalled: Boolean = false,
+    val offlineVoicePackBytes: Long = 0L,
+    val isDownloadingVoicePack: Boolean = false,
+    val voicePackProgress: Float = 0f,
+    val voicePackStatusText: String = ""
 )
 
 class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
@@ -68,6 +73,7 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
     private val ragEngine = app.ragEngine
     private val llmEngine = app.llmEngine
     private val modelManager = app.modelManager
+    private val offlineVoiceModelManager = app.offlineVoiceModelManager
     private val broadKnowledgeFetcher = app.broadKnowledgeFetcher
     private val syncRepository = app.syncRepository
     private val updateChecker = app.updateChecker
@@ -82,6 +88,7 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private var downloadJob: Job? = null
+    private var voicePackJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -182,6 +189,8 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                 val queue = db.getAllQueuedQueries()
                 val installedModels = modelManager.listInstalledModels()
                 val modelsSize = modelManager.totalModelsSizeBytes()
+                val voicePackReady = offlineVoiceModelManager.isVoiceModelInstalled()
+                val voicePackBytes = offlineVoiceModelManager.getInstalledSizeBytes()
 
                 // Clear stale activeModelPath if model file was removed externally
                 val activePath = prefs.settings.value.activeModelPath
@@ -198,7 +207,9 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                         dbSizeBytes = dbSize,
                         queuedQueries = queue,
                         installedModels = installedModels,
-                        modelsSizeBytes = modelsSize
+                        modelsSizeBytes = modelsSize,
+                        isOfflineVoicePackInstalled = voicePackReady,
+                        offlineVoicePackBytes = voicePackBytes
                     )
                 }
             }
@@ -324,11 +335,70 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
     fun setJarvisBackgroundEnabled(enabled: Boolean) {
         prefs.setJarvisBackgroundEnabled(enabled)
         if (enabled) {
+            if (!offlineVoiceModelManager.isVoiceModelInstalled() && _uiState.value.networkStatus.isOnline && !_uiState.value.isDownloadingVoicePack) {
+                downloadOfflineVoicePack(autoRestartBackground = true)
+            }
             runCatching { JarvisVoiceService.startBackground(app) }
                 .onFailure { showBanner("Enable Microphone permission to run JARVIS in the background.") }
         } else {
             JarvisVoiceService.stopBackground(app)
             showBanner("Background JARVIS listening turned off.")
+        }
+    }
+
+    fun downloadOfflineVoicePack(autoRestartBackground: Boolean = false) {
+        if (_uiState.value.isDownloadingVoicePack) return
+        if (!_uiState.value.networkStatus.isOnline) {
+            showBanner("Connect to Wi-Fi or data once to download the 41 MB Offline Voice Pack.")
+            return
+        }
+        voicePackJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isDownloadingVoicePack = true,
+                    voicePackProgress = 0f,
+                    voicePackStatusText = "Starting offline voice pack download (~41 MB)..."
+                )
+            }
+            val result = offlineVoiceModelManager.downloadAndInstallVoiceModel { _, pct, detail ->
+                _uiState.update {
+                    it.copy(voicePackProgress = pct, voicePackStatusText = detail)
+                }
+            }
+            _uiState.update {
+                it.copy(isDownloadingVoicePack = false, voicePackProgress = 0f, voicePackStatusText = "")
+            }
+            if (result.isSuccess) {
+                showBanner("100% Offline Voice Pack installed! JARVIS voice now works in Airplane Mode.")
+                refreshAllState()
+                if (autoRestartBackground || prefs.settings.value.jarvisBackgroundEnabled) {
+                    runCatching { JarvisVoiceService.startBackground(app) }
+                }
+            } else {
+                showBanner("Voice pack install failed: ${result.exceptionOrNull()?.message ?: "Network error"}")
+            }
+        }
+    }
+
+    fun cancelVoicePackDownload() {
+        voicePackJob?.cancel()
+        voicePackJob = null
+        _uiState.update {
+            it.copy(
+                isDownloadingVoicePack = false,
+                voicePackProgress = 0f,
+                voicePackStatusText = "",
+                statusBanner = "Offline voice pack download cancelled."
+            )
+        }
+    }
+
+    fun deleteOfflineVoicePack() {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.voskEngine.shutdown()
+            offlineVoiceModelManager.deleteVoiceModel()
+            refreshAllState()
+            showBanner("Offline voice pack removed.")
         }
     }
 

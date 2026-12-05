@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://sanplawir.github.io/turnedoff/"><strong>Download Website</strong></a> ·
-  <a href="https://github.com/sanplawir/turnedoff/releases/download/v1.1.0/turnedoff-arm64.apk"><strong>Direct APK Download (v1.1.0 · 11.6 MB)</strong></a> ·
+  <a href="https://github.com/sanplawir/turnedoff/releases/download/v1.2.0/turnedoff-arm64.apk"><strong>Direct APK Download (v1.2.0 · 14.9 MB)</strong></a> ·
   <a href="SECURITY.md"><strong>Security Policy</strong></a>
 </p>
 
@@ -19,7 +19,7 @@
 
 ## Key Features
 
-- **JARVIS Voice Companion ("Jarvis Assemble"):** Optional background microphone service with a one-tap ON/OFF toggle. Say **"Jarvis Assemble"** from any screen to pop up a draggable animated circular robot orb that speaks aloud via Android TTS with synchronized live subtitles—plus an in-app Mic button and complete **JARVIS Guide** tab.
+- **100% True Offline JARVIS Voice Control ("Jarvis Assemble"):** Embedded **Vosk (`0.3.75`) + `AudioRecord`** streaming speech engine (`~41 MB` one-time offline voice pack) plus Android 11+ `<queries>` + On-Device `SpeechRecognizer` fallback. Works completely offline in Airplane Mode with continuous background wake-phrase listening (ON/OFF toggle), live word-by-word offline dictation, a draggable animated circular robot orb, and synchronized live speaking subtitles.
 - **Unrestricted Q&A + Instant Math & Auto-Learning Vault:**
   - Deterministic zero-hallucination local math (`1 + 1`, percentages, `sqrt`), local clock/date, and greetings out of the box.
   - When online, automatically fetches clean HTTPS knowledge from **Wikipedia**, **DuckDuckGo Instant Answers**, and **Google News RSS** and permanently saves it into your local SQLite FTS5 vault for offline recall later.
@@ -35,15 +35,15 @@
 
 ## Optimization & Size Breakdown
 
-The signed release APK (`turnedoff-arm64.apk`) is optimized to **11.6 MB** (`12,200,209` bytes) with zero bloat:
+The signed release APK (`turnedoff-arm64.apk`) is optimized to **14.9 MB** (`15,601,823` bytes) with zero bloat:
 - R8 code minification + resource shrinking + resource optimization enabled.
-- Single `classes.dex` (`1.19 MB`) using native `SQLiteOpenHelper` + FTS5 and custom vector Compose icons (no heavy ORM or icon-pack bloat).
-- Single `arm64-v8a` ABI filter with compressed JNI packaging (`libllm_inference_engine_jni.so` compressed to `10.0 MB`).
+- Single `classes.dex` using native `SQLiteOpenHelper` + FTS5 and custom vector Compose icons (no heavy ORM or icon-pack bloat).
+- Single `arm64-v8a` ABI filter with compressed JNI packaging (`libllm_inference_engine_jni.so` `9.78 MB` + `libvosk.so` `3.11 MB` + `libjnidispatch.so` `40 KB`).
 
-## Release Verification (v1.1.0)
+## Release Verification (v1.2.0)
 
 - **File:** `turnedoff-arm64.apk`
-- **SHA-256:** `fe62f68082fc5397ba349a262b683eb627ca32dc63b6a9135e8b378d89433562`
+- **SHA-256:** `d79a00dc7390323cf320bd0466cca4165976b84c47ba43258ea80e9ed787c5d4`
 - **Signing:** 4096-bit RSA, APK Signature Scheme v2 + v3
 
 ## Security & Privacy

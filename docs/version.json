@@ -1,8 +1,8 @@
 {
-  "versionCode": 3,
-  "versionName": "1.1.0",
-  "releaseNotes": "Meet JARVIS (v1.1.0): deep multi-turn offline reasoning (eliminates irrelevant keyword-matched answers with strict intent classification & 1024-token context), instant math/clock solver, broad online auto-learning (Wikipedia + DuckDuckGo + News saved to your offline vault), optional background voice ('Jarvis Assemble') with ON/OFF toggle, floating animated robot orb with live speaking subtitles, and built-in JARVIS Guide.",
-  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.1.0/turnedoff-arm64.apk",
+  "versionCode": 4,
+  "versionName": "1.2.0",
+  "releaseNotes": "100% True Offline Voice Control (v1.2.0): embedded Vosk + AudioRecord streaming speech engine for Airplane-Mode 'Jarvis Assemble' wake-word detection and live word-by-word offline dictation (one-time ~41 MB offline voice pack), fixed Android 11+ SpeechRecognizer package visibility (<queries>) + On-Device SpeechRecognizer fallback so voice never says unsupported or disappears offline.",
+  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.2.0/turnedoff-arm64.apk",
   "siteUrl": "https://sanplawir.github.io/turnedoff/",
-  "sha256": "fe62f68082fc5397ba349a262b683eb627ca32dc63b6a9135e8b378d89433562"
+  "sha256": "d79a00dc7390323cf320bd0466cca4165976b84c47ba43258ea80e9ed787c5d4"
 }

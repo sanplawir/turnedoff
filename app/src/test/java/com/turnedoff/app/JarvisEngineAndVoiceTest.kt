@@ -5,7 +5,13 @@ import com.turnedoff.app.ai.OnDeviceLlmEngine
 import com.turnedoff.app.data.FeedCategory
 import com.turnedoff.app.sync.BroadKnowledgeFetcher
 import com.turnedoff.app.voice.JarvisSpeaker
+import com.turnedoff.app.voice.OfflineVoiceModelManager
+import com.turnedoff.app.voice.VoskOfflineVoiceEngine
 import com.turnedoff.app.voice.WakePhraseMatcher
+import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -121,5 +127,49 @@ class JarvisEngineAndVoiceTest {
                 listOf("gravity", "bend", "light")
             )
         )
+    }
+
+    @Test
+    fun parsesVoskJsonAndCombinesOfflineDictationCleanly() {
+        assertEquals("jarvis assemble", VoskOfflineVoiceEngine.extractJsonField("""{"partial":"jarvis assemble"}""", "partial"))
+        assertEquals("what is twenty five times four", VoskOfflineVoiceEngine.extractJsonField("""{"text":"what is twenty five times four"}""", "text"))
+        assertEquals("", VoskOfflineVoiceEngine.extractJsonField("not-json", "text"))
+
+        assertEquals(
+            "explain gravity and light",
+            VoskOfflineVoiceEngine.buildCombinedTranscript("explain gravity", "and light")
+        )
+        assertEquals(
+            "hello jarvis",
+            VoskOfflineVoiceEngine.buildCombinedTranscript("hello jarvis", "hello jarvis")
+        )
+
+        val silence = ShortArray(256) { 0 }
+        val loud = ShortArray(256) { 1200 }
+        assertEquals(0.0, VoskOfflineVoiceEngine.computeRms(silence, silence.size), 0.01)
+        assertTrue(VoskOfflineVoiceEngine.computeRms(loud, loud.size) > 1000.0)
+    }
+
+    @Test
+    fun blocksZipSlipWhenExtractingVoicePack() {
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "turnedoff_zipslip_${System.nanoTime()}").apply { mkdirs() }
+        val evilZip = File(tempDir, "evil.zip")
+        val outDir = File(tempDir, "out").apply { mkdirs() }
+        try {
+            ZipOutputStream(FileOutputStream(evilZip)).use { zos ->
+                zos.putNextEntry(ZipEntry("../../evil.txt"))
+                zos.write("blocked".toByteArray())
+                zos.closeEntry()
+            }
+            var threwSecurity = false
+            try {
+                OfflineVoiceModelManager.unzipSafely(evilZip, outDir)
+            } catch (_: SecurityException) {
+                threwSecurity = true
+            }
+            assertTrue("Expected Zip-Slip traversal to throw SecurityException", threwSecurity)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

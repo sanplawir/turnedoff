@@ -20,8 +20,8 @@ android {
         applicationId = "com.turnedoff.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.1.0"
+        versionCode = 4
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -121,6 +121,12 @@ dependencies {
 
     // On-device LLM inference engine (Google MediaPipe GenAI)
     implementation("com.google.mediapipe:tasks-genai:0.10.35")
+
+    // Embedded 100% offline speech recognition engine (Vosk + JNA, arm64-v8a only)
+    implementation("net.java.dev.jna:jna:5.13.0@aar")
+    implementation("com.alphacephei:vosk-android:0.3.75") {
+        exclude(group = "net.java.dev.jna", module = "jna")
+    }
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
