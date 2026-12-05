@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://sanplawir.github.io/turnedoff/"><strong>Download Website</strong></a> ·
-  <a href="https://github.com/sanplawir/turnedoff/releases/download/v1.7.0/turnedoff-arm64.apk"><strong>Direct APK Download (v1.7.0 · 23.89 MB)</strong></a> ·
+  <a href="https://github.com/sanplawir/turnedoff/releases/download/v1.8.0/turnedoff-arm64.apk"><strong>Direct APK Download (v1.8.0 · 23.92 MB)</strong></a> ·
   <a href="SECURITY.md"><strong>Security Policy</strong></a>
 </p>
 
@@ -21,7 +21,7 @@
 
 - **Neural + Mobile Offline JARVIS Voice & Natural Device Control:**
   - **24/7 Continuous Warm `AudioRecord`:** Supports the modern 68 MB **Sherpa-ONNX Streaming Zipformer2 English** neural engine (plus the 41 MB **Vosk** fallback). Wakes on `"Jarvis Assemble"`, greets you aloud with synchronized subtitles (`"JARVIS online. Listening."`), and streams real-time dictation offline and online—including synchronized mic handoff in the in-app **Ask** tab.
-  - **2-Layer Natural Human Intent Engine (`SpokenTextNormalizer` + Qwen 2.5 Semantic Action Tags):** Only activates command classification when a query expresses device-control intent after summoning JARVIS via `"Jarvis Assemble"` (with opt-in **Allow JARVIS Device Control** enabled), keeping casual and informational popup questions completely free of stray `[ACTION:...]` tags. Understands natural speech like `"set an alarm for 7 in the morning"`, `"wake me up at half past six tomorrow morning"`, `"five minute timer"`, `"i wanna watch cooking videos on YouTube"`, `"open Spotify"`, `"turn on flashlight"`, `"pause music"`, and `"open Wi-Fi settings"`.
+  - **Dual-Mode Intent Router & Cross-App UI Automation (`JarvisIntentDispatcher` + `AppAutomationEngine` + `AppUiMemoryStore`):** Automatically keeps casual/informational questions in pure Q&A memory (zero `ACTION:` prompt tags or leaks), while automatically switching JARVIS memory to **Device Control** whenever you give an instruction. Supports natural commands (`"set an alarm for 7 in the morning"`, `"open Spotify"`, `"turn on flashlight"`, `"pause music"`, `"open Wi-Fi settings"`) AND secure cross-app UI control via optional `JarvisAccessibilityService` (`"find in notes app the title \"steam app\" and open it"`, `"open settings and tap battery"`, `"take a note buy milk"`)—learning each app's structural control IDs while strictly blocking passwords, payment/banking screens, package installers, and destructive buttons.
 - **Automatic On-Device Model Detection:** Automatically scans app storage, Downloads, Documents, and MediaStore for existing `.task` / `.bin` / `.litertlm` LLM models (plus a Scoped-Storage-safe folder scanner) and auto-activates your best local model without requiring re-downloads.
 - **Unrestricted Q&A + Instant Math & Auto-Learning Vault:**
   - Deterministic zero-hallucination local math (`1 + 1`, percentages, `sqrt`), local clock/date, and greetings out of the box.
@@ -39,15 +39,15 @@
 
 ## Optimization & Size Breakdown
 
-The signed release APK (`turnedoff-arm64.apk`) is optimized to **23.89 MB** (`25,050,027` bytes) with zero bloat:
+The signed release APK (`turnedoff-arm64.apk`) is optimized to **23.92 MB** (`25,079,153` bytes) with zero bloat:
 - R8 code minification + resource shrinking + resource optimization enabled.
 - Single `classes.dex` using native `SQLiteOpenHelper` + FTS5 and custom vector Compose icons (no heavy ORM or icon-pack bloat).
 - Single `arm64-v8a` ABI filter with compressed JNI packaging (`libllm_inference_engine_jni.so` `9.78 MB` + `libsherpa-onnx-jni.so` `8.88 MB` + `libvosk.so` `3.11 MB` + `libjnidispatch.so` `42 KB`).
 
-## Release Verification (v1.7.0)
+## Release Verification (v1.8.0)
 
 - **File:** `turnedoff-arm64.apk`
-- **SHA-256:** `005bd47acd855a8fa40c0f0423fdbc00876f2bf62aadb7f14e61e385c9504ad0`
+- **SHA-256:** `61cab97306ac225260faf5b0751905d9283ce47eb9f506ac190fdc5ad748f368`
 - **Signing:** 4096-bit RSA, APK Signature Scheme v2 + v3
 
 ## Security & Privacy

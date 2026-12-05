@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">turnedoff</string>
+    <string name="jarvis_accessibility_description">Optional JARVIS App Controller: reads on-screen app layouts ONLY when you command JARVIS to find, search, or open items inside another app. Never runs passively, and blocks passwords, payments, and destructive actions.</string>
 </resources>

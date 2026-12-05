@@ -15,7 +15,10 @@ import com.turnedoff.app.sync.NotificationHelper
 import com.turnedoff.app.sync.SyncScheduler
 import com.turnedoff.app.update.AppSelfUpdater
 import com.turnedoff.app.update.AppUpdateChecker
+import com.turnedoff.app.voice.AppAutomationEngine
+import com.turnedoff.app.voice.AppUiMemoryStore
 import com.turnedoff.app.voice.JarvisDeviceCommandExecutor
+import com.turnedoff.app.voice.JarvisIntentDispatcher
 import com.turnedoff.app.voice.NeuralOfflineVoiceEngine
 import com.turnedoff.app.voice.OfflineVoiceModelManager
 import com.turnedoff.app.voice.VoskOfflineVoiceEngine
@@ -36,6 +39,22 @@ class TurnedOffApp : Application(), Configuration.Provider {
     val neuralVoiceEngine: NeuralOfflineVoiceEngine by lazy { NeuralOfflineVoiceEngine(this) }
     val voskEngine: VoskOfflineVoiceEngine by lazy { VoskOfflineVoiceEngine(this) }
     val deviceCommandExecutor: JarvisDeviceCommandExecutor by lazy { JarvisDeviceCommandExecutor(this) }
+    val appUiMemoryStore: AppUiMemoryStore by lazy { AppUiMemoryStore(this) }
+    val appAutomationEngine: AppAutomationEngine by lazy {
+        AppAutomationEngine(this, deviceCommandExecutor, appUiMemoryStore, llmEngine)
+    }
+    val intentDispatcher: JarvisIntentDispatcher by lazy {
+        JarvisIntentDispatcher(
+            preferences = preferences,
+            database = database,
+            ragEngine = ragEngine,
+            llmEngine = llmEngine,
+            broadKnowledgeFetcher = broadKnowledgeFetcher,
+            connectivityObserver = connectivityObserver,
+            deviceCommandExecutor = deviceCommandExecutor,
+            appAutomationEngine = appAutomationEngine
+        )
+    }
     val broadKnowledgeFetcher: BroadKnowledgeFetcher by lazy { BroadKnowledgeFetcher() }
     val syncRepository: NewsSyncRepository by lazy {
         NewsSyncRepository(this, database, preferences, ragEngine, llmEngine, broadKnowledgeFetcher)

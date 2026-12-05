@@ -59,6 +59,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.turnedoff.app.data.QueueStatus
 import com.turnedoff.app.ui.MainViewModel
 import com.turnedoff.app.update.AppSelfUpdater
+import com.turnedoff.app.voice.JarvisAccessibilityService
 import com.turnedoff.app.voice.JarvisVoiceService
 import java.io.File
 import com.turnedoff.app.ui.components.ChipModelIcon
@@ -118,10 +119,13 @@ private fun TurnedOffRoot(vm: MainViewModel) {
         Manifest.permission.CAMERA
     ) == PackageManager.PERMISSION_GRANTED
 
+    fun checkAccessibility(): Boolean = JarvisAccessibilityService.isEnabled(context)
+
     var hasMicPermission by remember { mutableStateOf(checkMic()) }
     var hasOverlayPermission by remember { mutableStateOf(checkOverlay()) }
     var hasNotificationPermission by remember { mutableStateOf(checkNotif()) }
     var hasCameraPermission by remember { mutableStateOf(checkCamera()) }
+    var hasAccessibilityPermission by remember { mutableStateOf(checkAccessibility()) }
     var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingInstallApkPath by remember { mutableStateOf<String?>(null) }
     var needsInstallPermissionNote by remember { mutableStateOf(false) }
@@ -151,6 +155,7 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                 hasOverlayPermission = checkOverlay()
                 hasNotificationPermission = checkNotif()
                 hasCameraPermission = checkCamera()
+                hasAccessibilityPermission = checkAccessibility()
                 vm.refreshAllState()
                 val waitingApk = pendingInstallApkPath
                 if (waitingApk != null && AppSelfUpdater.canInstallPackages(context)) {
@@ -373,6 +378,7 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                     hasOverlayPermission = hasOverlayPermission,
                     hasNotificationPermission = hasNotificationPermission,
                     hasCameraPermission = hasCameraPermission,
+                    hasAccessibilityPermission = hasAccessibilityPermission,
                     onToggleBackgroundJarvis = { enabled ->
                         if (enabled) {
                             requestMicThen { vm.setJarvisBackgroundEnabled(true) }
@@ -409,7 +415,13 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                     },
                     onRequestCameraPermission = {
                         runCatching { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) }
-                    }
+                    },
+                    onRequestAccessibilityPermission = {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        }
+                    },
+                    onClearLearnedApps = vm::clearLearnedAppLayouts
                 )
                 2 -> FeedsScreen(
                     state = state,

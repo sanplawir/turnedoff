@@ -1,8 +1,8 @@
 {
-  "versionCode": 11,
-  "versionName": "1.7.0",
-  "releaseNotes": "v1.7.0 — Modern Neural English ASR + JARVIS Popup Q&A & In-App Mic Fix: (1) Upgraded offline speech engine to Sherpa-ONNX Streaming Zipformer2 English (Kroko 2025, ~68 MB download, ~5% WER, ~150 MB RAM, keeping the 41 MB Vosk engine as instant fallback); (2) Fixed floating JARVIS popup outputting stray [ACTION:...] tags (such as [ACTION:HISTORICAL_Director]) on casual or informational questions by separating conversational Q&A from device-action classification and stripping any stray tags with clean Q&A recovery; (3) Fixed the in-app Ask tab microphone button failing to record when background JARVIS was active by synchronizing handoff of the shared offline speech engines and adding a 1-tap submit toggle while listening.",
-  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.7.0/turnedoff-arm64.apk",
+  "versionCode": 12,
+  "versionName": "1.8.0",
+  "releaseNotes": "v1.8.0 — Dual-Mode JARVIS Intent Engine & Secure Cross-App UI Control: (1) Completely eliminated ACTION:GOOGLE_SEARCH / YOUTUBE_SEARCH / MAPS_SEARCH leaks by removing ACTION tag syntax from Q&A prompts, scrubbing bare ACTION: tokens, and routing questions directly to clean Q&A while automatically switching JARVIS memory to Device Control on instructions; (2) Added secure cross-app UI automation via optional JARVIS App Controller (AccessibilityService) + self-learning AppUiMemoryStore so JARVIS can search, find, and open items inside third-party apps (e.g., \"find in notes app the title steam app and open it\", \"open settings and tap battery\") while blocking passwords, payments, installers, and destructive actions.",
+  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.8.0/turnedoff-arm64.apk",
   "siteUrl": "https://sanplawir.github.io/turnedoff/",
-  "sha256": "005bd47acd855a8fa40c0f0423fdbc00876f2bf62aadb7f14e61e385c9504ad0"
+  "sha256": "61cab97306ac225260faf5b0751905d9283ce47eb9f506ac190fdc5ad748f368"
 }

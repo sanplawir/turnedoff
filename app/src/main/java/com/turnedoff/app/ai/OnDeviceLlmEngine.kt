@@ -82,11 +82,8 @@ class OnDeviceLlmEngine(private val context: Context) {
                 )
             }
 
-            // CRITICAL FIX: NEVER inject device-action tags into casual/informational Q&A or grounded RAG!
-            val includeActionClassifier = allowDeviceActionTags &&
-                topArticles.isEmpty() &&
-                shouldOfferDeviceActionClassifier(userQuery)
-
+            // Pure Q&A mode: NEVER inject device-action tags into Q&A/conversation prompts!
+            // Device commands are routed separately before/outside Q&A so small models never leak ACTION: tags.
             val prompt = if (topArticles.isNotEmpty()) {
                 buildGroundedDeepPrompt(
                     userQuery = userQuery,
@@ -98,29 +95,13 @@ class OnDeviceLlmEngine(private val context: Context) {
                 buildUnrestrictedDeepPrompt(
                     userQuery = userQuery,
                     isOfflineRealtime = !isOnline && looksLikeRealtime,
-                    recentHistory = recentHistory,
-                    allowDeviceActionTags = includeActionClassifier
+                    recentHistory = recentHistory
                 )
             }
 
-            var rawGenerated = runInferenceSafe(modelFile!!.absolutePath, prompt, maxTokens)
-            var generated = rawGenerated?.let { sanitizeGeneratedAnswer(it) }
-
-            // Safety recovery: if action-classifier prompt produced an invalid fake tag like [ACTION:HISTORICAL_Director]
-            // that strips to blank, re-run immediately as pure Q&A with ZERO action tags!
-            if (includeActionClassifier && !generated.isNullOrBlank() &&
-                com.turnedoff.app.voice.JarvisDeviceCommandExecutor.parseLlmActionTag(generated) == null &&
-                com.turnedoff.app.voice.JarvisDeviceCommandExecutor.stripActionTags(generated).isBlank()
-            ) {
-                val purePrompt = buildUnrestrictedDeepPrompt(
-                    userQuery = userQuery,
-                    isOfflineRealtime = !isOnline && looksLikeRealtime,
-                    recentHistory = recentHistory,
-                    allowDeviceActionTags = false
-                )
-                rawGenerated = runInferenceSafe(modelFile.absolutePath, purePrompt, maxTokens)
-                generated = rawGenerated?.let { sanitizeGeneratedAnswer(it) }
-            }
+            val rawGenerated = runInferenceSafe(modelFile!!.absolutePath, prompt, maxTokens)
+            val generated = rawGenerated?.let { sanitizeGeneratedAnswer(it) }
+                ?.takeIf { !com.turnedoff.app.voice.JarvisDeviceCommandExecutor.containsOnlyActionGarbage(it) }
 
             if (!generated.isNullOrBlank()) {
                 val showOfflineNote = !isOnline && looksLikeRealtime && topArticles.isEmpty()
@@ -176,6 +157,69 @@ class OnDeviceLlmEngine(private val context: Context) {
             totalCachedArticles = totalCachedArticles,
             lastSyncTimestamp = lastSyncTimestamp
         )
+    }
+
+    /**
+     * Isolated single-purpose intent classifier for indirect device instructions (e.g. "I need to wake up at 6:30").
+     * Runs completely separate from Q&A chat and NEVER returns raw tag text to the user.
+     */
+    suspend fun classifyDeviceCommand(
+        userQuery: String,
+        activeModelPath: String?
+    ): com.turnedoff.app.voice.DeviceCommand? {
+        if (!shouldOfferDeviceActionClassifier(userQuery)) return null
+        val modelFile = activeModelPath?.let { File(it) } ?: return null
+        if (!modelFile.exists() || !modelFile.canRead()) return null
+
+        val prompt = buildString {
+            appendLine("Classify whether this user request is a device command or NONE.")
+            appendLine("Valid outputs (one line only):")
+            appendLine("OPEN_APP|<app>")
+            appendLine("YOUTUBE_SEARCH|<query>")
+            appendLine("GOOGLE_SEARCH|<query>")
+            appendLine("SPOTIFY_SEARCH|<query>")
+            appendLine("MAPS_SEARCH|<query>")
+            appendLine("SET_ALARM|<HH:MM>")
+            appendLine("SET_TIMER|<seconds>")
+            appendLine("FLASHLIGHT|<ON or OFF>")
+            appendLine("MEDIA|<PLAY, PAUSE, NEXT, or PREVIOUS>")
+            appendLine("SETTINGS|<WIFI, BLUETOOTH, or SETTINGS>")
+            appendLine("CAMERA")
+            appendLine("APP_FIND_OPEN|<app>|<item>")
+            appendLine("NONE")
+            appendLine()
+            append("User request: ${userQuery.trim()}")
+        }
+        val raw = runInferenceSafe(modelFile.absolutePath, prompt, 96) ?: return null
+        return com.turnedoff.app.voice.JarvisDeviceCommandExecutor.parseStructuredClassifierLine(raw)
+    }
+
+    /**
+     * Isolated UI element picker for unfamiliar apps when deterministic text matching isn't confident.
+     * Returns a valid index from [validIndices] or null.
+     */
+    suspend fun pickUiElementIndex(
+        goal: String,
+        numberedScreenMenu: String,
+        validIndices: Set<Int>,
+        activeModelPath: String?
+    ): Int? {
+        if (validIndices.isEmpty() || numberedScreenMenu.isBlank()) return null
+        val modelFile = activeModelPath?.let { File(it) } ?: return null
+        if (!modelFile.exists() || !modelFile.canRead()) return null
+
+        val prompt = buildString {
+            appendLine("You are selecting one Android UI control to tap for the user's goal.")
+            appendLine("Reply with ONLY the integer index number (e.g. 2) or NONE. Do not explain.")
+            appendLine()
+            appendLine("Goal: ${goal.trim()}")
+            appendLine("Controls:")
+            appendLine(numberedScreenMenu.take(900))
+        }
+        val raw = runInferenceSafe(modelFile.absolutePath, prompt, 24)?.trim() ?: return null
+        if (raw.contains("NONE", ignoreCase = true)) return null
+        val parsed = Regex("\\b(\\d{1,2})\\b").find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        return parsed?.takeIf { it in validIndices }
     }
 
     private suspend fun runInferenceSafe(modelPath: String, prompt: String, maxTokens: Int): String? {
@@ -240,7 +284,7 @@ class OnDeviceLlmEngine(private val context: Context) {
         articles: List<Article>,
         intent: QueryIntent,
         recentHistory: List<ChatMessage>,
-        allowDeviceActionTags: Boolean = false
+        @Suppress("UNUSED_PARAMETER") allowDeviceActionTags: Boolean = false
     ): String {
         val followUpContext = buildSingleFollowUpContextIfRelevant(userQuery, recentHistory)
         val contextBlock = buildString {
@@ -255,17 +299,14 @@ class OnDeviceLlmEngine(private val context: Context) {
         }.trim()
 
         val rule = if (intent == QueryIntent.NEWS_BRIEFING) {
-            "Answer ONLY the current question using the verified notes below (cite [1], [2]). Do NOT invent facts outside the notes."
+            "Answer ONLY the current question completely using the verified notes below (cite [1], [2]). Do NOT invent facts outside the notes."
         } else {
-            "Answer ONLY the current question directly, accurately, and concisely. Use a reference note ONLY if it directly answers the current question (cite [1], [2]). Never repeat previous topics and do NOT invent names, dates, or statistics—if unsure, say so honestly."
+            "Answer ONLY the current question directly, accurately, and completely. Use a reference note ONLY if it directly answers the current question (cite [1], [2]). Never repeat previous topics, never output ACTION: tags, and do NOT invent names, dates, or statistics—if unsure, say so honestly."
         }
 
         val raw = buildString {
             appendLine("You are JARVIS, an accurate, honest local AI assistant.")
             appendLine(rule)
-            if (allowDeviceActionTags) {
-                appendLine(DEVICE_ACTION_TAG_GUIDANCE)
-            }
             if (followUpContext.isNotBlank()) {
                 appendLine()
                 appendLine(followUpContext)
@@ -285,21 +326,18 @@ class OnDeviceLlmEngine(private val context: Context) {
         userQuery: String,
         isOfflineRealtime: Boolean,
         recentHistory: List<ChatMessage>,
-        allowDeviceActionTags: Boolean = false
+        @Suppress("UNUSED_PARAMETER") allowDeviceActionTags: Boolean = false
     ): String {
         val followUpContext = buildSingleFollowUpContextIfRelevant(userQuery, recentHistory)
         val guidance = if (isOfflineRealtime) {
             "Answer ONLY the current question. The user is OFFLINE—do NOT invent live scores, weather, prices, or current events; explain honestly what cannot be verified offline."
         } else {
-            "Answer ONLY the current question directly, accurately, and concisely. Never repeat previous topics. Do NOT invent names, dates, statistics, or facts—if you are not sure, state honestly that you are unsure."
+            "Answer ONLY the current question directly, accurately, and completely in natural language. Never output ACTION: tags or internal syntax. Never repeat previous topics. Do NOT invent names, dates, statistics, or facts—if you are not sure, state honestly that you are unsure."
         }
 
         val raw = buildString {
             appendLine("You are JARVIS, an accurate, honest local AI assistant.")
             appendLine(guidance)
-            if (allowDeviceActionTags) {
-                appendLine(DEVICE_ACTION_TAG_GUIDANCE)
-            }
             if (followUpContext.isNotBlank()) {
                 appendLine()
                 appendLine(followUpContext)
@@ -313,8 +351,6 @@ class OnDeviceLlmEngine(private val context: Context) {
     companion object {
         const val SAFE_KV_MAX_TOKENS = 1024
         const val MAX_PROMPT_CHARS = 1550
-        private const val DEVICE_ACTION_TAG_GUIDANCE =
-            "If the user is asking you to PERFORM a device action (open an app, search YouTube/Google/Spotify/Maps, set an alarm/timer, toggle flashlight, control music, or open settings), NEVER write step-by-step instructions—instead reply ONLY with one tag: [[ACTION:OPEN_APP|name]], [[ACTION:YOUTUBE_SEARCH|query]], [[ACTION:GOOGLE_SEARCH|query]], [[ACTION:SPOTIFY_SEARCH|query]], [[ACTION:MAPS_SEARCH|query]], [[ACTION:SET_ALARM|HH:MM]], [[ACTION:SET_TIMER|seconds]], [[ACTION:FLASHLIGHT|ON|OFF]], [[ACTION:MEDIA|PLAY|PAUSE|NEXT|PREVIOUS]], [[ACTION:SETTINGS|WIFI|BLUETOOTH|SETTINGS]], or [[ACTION:CAMERA]]. For normal questions, answer normally with no tag."
         private const val MAX_GROUNDED_ARTICLES = 2
         private const val MAX_ARTICLE_SNIPPET_CHARS = 340
         private const val LOW_HALLUCINATION_TEMPERATURE = 0.22f
@@ -424,8 +460,10 @@ class OnDeviceLlmEngine(private val context: Context) {
                 .drop(lastUserIdx + 1)
                 .firstOrNull { it.role == MessageRole.ASSISTANT }
 
-            val compactPrevQ = lastUser.content.replace(Regex("\\s+"), " ").trim().take(120)
+            val compactPrevQ = com.turnedoff.app.voice.JarvisDeviceCommandExecutor.stripActionTags(lastUser.content)
+                .replace(Regex("\\s+"), " ").trim().take(120)
             val compactPrevA = lastAssistant?.content
+                ?.let { com.turnedoff.app.voice.JarvisDeviceCommandExecutor.stripActionTags(it) }
                 ?.replace(Regex("\\s+"), " ")
                 ?.trim()
                 ?.take(180)
@@ -454,6 +492,8 @@ class OnDeviceLlmEngine(private val context: Context) {
             if (turnLeak != null) {
                 cleaned = cleaned.substring(0, turnLeak.range.first)
             }
+            // Scrub any leaked [[ACTION:...]], [ACTION:...], or bare ACTION:GOOGLE_SEARCH tokens
+            cleaned = com.turnedoff.app.voice.JarvisDeviceCommandExecutor.stripActionTags(cleaned)
             return cleaned.trim()
         }
 

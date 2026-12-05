@@ -57,6 +57,7 @@ import com.turnedoff.app.ui.components.MicIcon
 import com.turnedoff.app.ui.components.SendArrowIcon
 import com.turnedoff.app.ui.components.TurnedOffLogoMark
 import com.turnedoff.app.ui.theme.TurnedOffColors
+import com.turnedoff.app.voice.JarvisMemoryMode
 import com.turnedoff.app.voice.JarvisMode
 
 private val suggestedPrompts = listOf(
@@ -112,10 +113,18 @@ fun AskScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val memoryLabel = when (state.jarvisVoiceState.activeMemoryMode) {
+                    JarvisMemoryMode.DEVICE_CONTROL -> "Device Control Mode"
+                    JarvisMemoryMode.QA_CONVERSATION -> "Q&A Mode"
+                }
                 Text(
-                    text = "JARVIS Engine: ${state.settings.activeModelName ?: "Instant RAG + Auto-Learn"}",
+                    text = "JARVIS Engine: ${state.settings.activeModelName ?: "Instant RAG + Auto-Learn"} · $memoryLabel",
                     style = MaterialTheme.typography.labelSmall,
-                    color = TurnedOffColors.Cyan
+                    color = if (state.jarvisVoiceState.activeMemoryMode == JarvisMemoryMode.DEVICE_CONTROL) {
+                        TurnedOffColors.Emerald
+                    } else {
+                        TurnedOffColors.Cyan
+                    }
                 )
             }
             if (state.networkStatus.isOnline && !state.isSyncing) {
@@ -309,7 +318,7 @@ fun AskScreen(
                 onValueChange = { inputText = it },
                 placeholder = {
                     Text(
-                        text = "Ask JARVIS anything...",
+                        text = "Ask a question or give a command...",
                         color = TurnedOffColors.TextMuted,
                         style = MaterialTheme.typography.bodyMedium
                     )

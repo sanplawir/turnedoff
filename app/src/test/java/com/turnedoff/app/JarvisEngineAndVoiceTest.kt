@@ -12,6 +12,9 @@ import com.turnedoff.app.sync.BroadKnowledgeFetcher
 import com.turnedoff.app.sync.NewsSyncRepository
 import com.turnedoff.app.sync.RssParser
 import org.json.JSONArray
+import com.turnedoff.app.voice.AppSecurityPolicy
+import com.turnedoff.app.voice.AppStep
+import com.turnedoff.app.voice.AppUiMemoryStore
 import com.turnedoff.app.voice.DeviceCommand
 import com.turnedoff.app.voice.JarvisDeviceCommandExecutor
 import com.turnedoff.app.voice.JarvisSpeaker
@@ -19,6 +22,8 @@ import com.turnedoff.app.voice.MediaAction
 import com.turnedoff.app.voice.OfflineVoiceModelManager
 import com.turnedoff.app.voice.SpokenTextNormalizer
 import com.turnedoff.app.voice.SystemPanel
+import com.turnedoff.app.voice.UiNodeSnapshot
+import com.turnedoff.app.voice.UiTreeNavigator
 import com.turnedoff.app.voice.VoskOfflineVoiceEngine
 import com.turnedoff.app.voice.WakePhraseMatcher
 import java.io.File
@@ -481,5 +486,170 @@ class JarvisEngineAndVoiceTest {
         assertTrue(OnDeviceLlmEngine.shouldOfferDeviceActionClassifier("I need to wake up at 6 30"))
         assertEquals("", JarvisDeviceCommandExecutor.stripActionTags("[ACTION:HISTORICAL_Director]"))
         assertNull(JarvisDeviceCommandExecutor.parseLlmActionTag("[ACTION:HISTORICAL_Director]"))
+    }
+
+    @Test
+    fun eliminatesBareActionTagGarbagePreservesNormalCommasAndParsesCrossAppCommands() {
+        // Bare unbracketed ACTION: leaks reported by user MUST be completely scrubbed
+        val leakedOutput = "ACTION:GOOGLE_SEARCH,\nACTION:YOUTUBE_SEARCH,\nACTION:MAPS_SEARCH"
+        assertEquals("", JarvisDeviceCommandExecutor.stripActionTags(leakedOutput))
+        assertTrue(JarvisDeviceCommandExecutor.containsOnlyActionGarbage(leakedOutput))
+        assertEquals("", OnDeviceLlmEngine.sanitizeGeneratedAnswer(leakedOutput))
+
+        // Normal English punctuation & commas in Q&A answers MUST remain 100% intact
+        val normalAnswer = "Plants convert sunlight, water, and carbon dioxide into glucose, oxygen, and energy."
+        assertEquals(normalAnswer, JarvisDeviceCommandExecutor.stripActionTags(normalAnswer))
+        assertFalse(JarvisDeviceCommandExecutor.containsOnlyActionGarbage(normalAnswer))
+        assertEquals(normalAnswer, OnDeviceLlmEngine.sanitizeGeneratedAnswer(normalAnswer))
+
+        // Corrupted ACTION: assistant rows in chat history must NOT poison follow-up context
+        val poisonedHistory = listOf(
+            ChatMessage(role = MessageRole.USER, content = "Open steam app"),
+            ChatMessage(role = MessageRole.ASSISTANT, content = leakedOutput)
+        )
+        val followUpCtx = OnDeviceLlmEngine.buildSingleFollowUpContextIfRelevant("Explain more", poisonedHistory)
+        assertFalse(followUpCtx.contains("ACTION:"))
+        assertFalse(followUpCtx.contains("GOOGLE_SEARCH"))
+
+        // Cross-app automation command parsing (Notes, Settings, WhatsApp, etc.)
+        assertEquals(
+            DeviceCommand.AppTask("notes", listOf(AppStep.SearchAndOpen("steam app"))),
+            JarvisDeviceCommandExecutor.parseCommand("find in notes app the title \"steam app\" and open it")
+        )
+        assertEquals(
+            DeviceCommand.AppTask("notes", listOf(AppStep.SearchAndOpen("steam app"))),
+            JarvisDeviceCommandExecutor.parseCommand("in notes find steam app and open it")
+        )
+        assertEquals(
+            DeviceCommand.AppTask("settings", listOf(AppStep.FindAndTap("battery"))),
+            JarvisDeviceCommandExecutor.parseCommand("open settings and tap battery")
+        )
+        assertEquals(
+            DeviceCommand.AppTask("notes", listOf(AppStep.CreateNote("buy milk"))),
+            JarvisDeviceCommandExecutor.parseCommand("open notes and write a note saying buy milk")
+        )
+        assertEquals(
+            DeviceCommand.AppTask(null, listOf(AppStep.Scroll(forward = true))),
+            JarvisDeviceCommandExecutor.parseCommand("scroll down")
+        )
+        assertEquals(
+            DeviceCommand.AppTask(null, listOf(AppStep.GoBack)),
+            JarvisDeviceCommandExecutor.parseCommand("go back")
+        )
+
+        // Informational questions about apps MUST remain Q&A (never misrouted as commands)
+        assertNull(JarvisDeviceCommandExecutor.parseCommand("How do I find a note in notes app?"))
+        assertNull(JarvisDeviceCommandExecutor.parseCommand("What is the notes app used for?"))
+    }
+
+    @Test
+    fun navigatesUiTreesLearnsAppControlsAndEnforcesSecurityGuardrails() {
+        val searchBox = UiNodeSnapshot(
+            index = 0,
+            packageName = "com.example.notes",
+            className = "android.widget.EditText",
+            text = "steam app",
+            contentDescription = "Search notes",
+            viewIdResourceName = "com.example.notes:id/search_query_input",
+            isClickable = true,
+            isEditable = true,
+            isScrollable = false,
+            isPassword = false,
+            isFocused = true,
+            boundsLeft = 20,
+            boundsTop = 80,
+            boundsRight = 980,
+            boundsBottom = 180,
+            clickableAncestorIndex = null
+        )
+        val noteTitleText = UiNodeSnapshot(
+            index = 1,
+            packageName = "com.example.notes",
+            className = "android.widget.TextView",
+            text = "steam app",
+            contentDescription = "",
+            viewIdResourceName = "com.example.notes:id/note_title",
+            isClickable = false,
+            isEditable = false,
+            isScrollable = false,
+            isPassword = false,
+            isFocused = false,
+            boundsLeft = 40,
+            boundsTop = 320,
+            boundsRight = 900,
+            boundsBottom = 420,
+            clickableAncestorIndex = 2
+        )
+        val deleteBtn = UiNodeSnapshot(
+            index = 3,
+            packageName = "com.example.notes",
+            className = "android.widget.Button",
+            text = "Delete all notes",
+            contentDescription = "Delete all",
+            viewIdResourceName = "com.example.notes:id/btn_delete_all",
+            isClickable = true,
+            isEditable = false,
+            isScrollable = false,
+            isPassword = false,
+            isFocused = false,
+            boundsLeft = 40,
+            boundsTop = 500,
+            boundsRight = 400,
+            boundsBottom = 580,
+            clickableAncestorIndex = null
+        )
+        val passwordField = UiNodeSnapshot(
+            index = 4,
+            packageName = "com.example.notes",
+            className = "android.widget.EditText",
+            text = "",
+            contentDescription = "Master password",
+            viewIdResourceName = "com.example.notes:id/password_input",
+            isClickable = true,
+            isEditable = true,
+            isScrollable = false,
+            isPassword = true,
+            isFocused = false,
+            boundsLeft = 40,
+            boundsTop = 600,
+            boundsRight = 900,
+            boundsBottom = 680,
+            clickableAncestorIndex = null
+        )
+
+        val tree = listOf(searchBox, noteTitleText, deleteBtn, passwordField)
+
+        // Must pick the note card (index 1) and NOT the editable search box (index 0)
+        val target = UiTreeNavigator.findBestTargetNode(tree, "steam app", excludeEditables = true)
+        assertNotNull(target)
+        assertEquals(1, target!!.index)
+
+        // Must pick search box safely
+        val foundSearch = UiTreeNavigator.findSearchInput(tree)
+        assertNotNull(foundSearch)
+        assertEquals(0, foundSearch!!.index)
+
+        // Security policy blocks dangerous targets, password fields, and sensitive system packages
+        assertTrue(AppSecurityPolicy.isDangerousActionTarget(deleteBtn))
+        assertNull(UiTreeNavigator.findActionButton(tree, "delete all notes"))
+        assertTrue(AppSecurityPolicy.isSensitivePasswordField(passwordField))
+        assertTrue(AppSecurityPolicy.isBlockedSensitivePackage("com.google.android.packageinstaller"))
+        assertTrue(AppSecurityPolicy.isBlockedSensitivePackage("com.example.mybank.app"))
+        assertFalse(AppSecurityPolicy.isBlockedSensitivePackage("com.example.notes"))
+
+        // Self-learning AppUiMemoryStore remembers structural IDs without storing private/password fields
+        val memFile = File(System.getProperty("java.io.tmpdir"), "turnedoff_uimem_${System.nanoTime()}.json")
+        try {
+            val store = AppUiMemoryStore(memFile)
+            store.learnFromUiTree("com.example.notes", "Notes", tree, nowMillis = 12345L)
+            val reloaded = AppUiMemoryStore(memFile)
+            val profile = reloaded.getProfile("com.example.notes")
+            assertNotNull(profile)
+            assertTrue(profile!!.searchInputIds.contains("search_query_input"))
+            assertFalse(profile.knownControls.values.contains("btn_delete_all"))
+            assertFalse(profile.knownControls.values.contains("password_input"))
+        } finally {
+            memFile.delete()
+        }
     }
 }

@@ -19,6 +19,7 @@ import java.util.Locale
 
 sealed class DeviceCommand {
     data class OpenApp(val appQuery: String) : DeviceCommand()
+    data class AppTask(val appQuery: String?, val steps: List<AppStep>) : DeviceCommand()
     data class SearchYouTube(val query: String) : DeviceCommand()
     data class SearchGoogle(val query: String) : DeviceCommand()
     data class SearchSpotify(val query: String) : DeviceCommand()
@@ -81,12 +82,18 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             is DeviceCommand.OpenSystemPanel -> executeSystemPanel(command.panel)
             is DeviceCommand.OpenCamera -> executeOpenCamera()
             is DeviceCommand.OpenApp -> executeOpenApp(command.appQuery)
+            is DeviceCommand.AppTask -> {
+                val msg = "Use AppAutomationEngine for cross-app UI tasks."
+                DeviceCommandResult(executed = false, displayMessage = msg, spokenMessage = msg)
+            }
         }
     }
 
-    private fun executeOpenApp(rawQuery: String): DeviceCommandResult {
+    fun resolveInstalledApp(rawQuery: String): Pair<String, String>? {
         val pm = context.packageManager
         val cleanQuery = rawQuery.trim()
+        if (cleanQuery.isBlank()) return null
+
         val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_LAUNCHER)
         }
@@ -105,27 +112,35 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             if (label.isBlank()) null else (pkg to label)
         }.distinctBy { it.first }
 
-        val bestMatch = findBestAppMatch(cleanQuery, candidates)
-        if (bestMatch != null) {
-            val launchIntent = pm.getLaunchIntentForPackage(bestMatch.first)?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            }
-            if (launchIntent != null && runCatching { context.startActivity(launchIntent) }.isSuccess) {
-                val msg = "Opening ${bestMatch.second}."
-                return DeviceCommandResult(executed = true, displayMessage = msg, spokenMessage = msg)
-            }
-        }
+        findBestAppMatch(cleanQuery, candidates)?.let { return it }
 
         val knownPkg = KNOWN_APP_PACKAGES[cleanQuery.lowercase(Locale.US)]
-        if (knownPkg != null) {
-            val launchIntent = pm.getLaunchIntentForPackage(knownPkg)?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            }
-            if (launchIntent != null && runCatching { context.startActivity(launchIntent) }.isSuccess) {
-                val niceName = cleanQuery.replaceFirstChar { it.uppercase(Locale.US) }
-                val msg = "Opening $niceName."
-                return DeviceCommandResult(executed = true, displayMessage = msg, spokenMessage = msg)
-            }
+        if (knownPkg != null && pm.getLaunchIntentForPackage(knownPkg) != null) {
+            val niceName = resolveAppLabel(knownPkg) ?: cleanQuery.replaceFirstChar { it.uppercase(Locale.US) }
+            return knownPkg to niceName
+        }
+        return null
+    }
+
+    fun resolveAppLabel(packageName: String): String? = runCatching {
+        val pm = context.packageManager
+        val appInfo = pm.getApplicationInfo(packageName, 0)
+        pm.getApplicationLabel(appInfo)?.toString()?.trim()?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    fun launchAppPackage(packageName: String): Boolean {
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        } ?: return false
+        return runCatching { context.startActivity(launchIntent) }.isSuccess
+    }
+
+    private fun executeOpenApp(rawQuery: String): DeviceCommandResult {
+        val cleanQuery = rawQuery.trim()
+        val bestMatch = resolveInstalledApp(cleanQuery)
+        if (bestMatch != null && launchAppPackage(bestMatch.first)) {
+            val msg = "Opening ${bestMatch.second}."
+            return DeviceCommandResult(executed = true, displayMessage = msg, spokenMessage = msg)
         }
 
         val notFound = "I couldn't find an installed app named \"$cleanQuery\" on your device."
@@ -375,7 +390,13 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             "photos" to "com.google.android.apps.photos",
             "calculator" to "com.google.android.calculator",
             "calendar" to "com.google.android.calendar",
-            "clock" to "com.google.android.deskclock"
+            "clock" to "com.google.android.deskclock",
+            "notes" to "com.google.android.keep",
+            "keep" to "com.google.android.keep",
+            "keep notes" to "com.google.android.keep",
+            "samsung notes" to "com.samsung.android.app.notes",
+            "colornote" to "com.socialnmobile.dictapps.notepad.color.note",
+            "settings" to "com.android.settings"
         )
 
         private val APP_ALIASES = mapOf(
@@ -388,7 +409,16 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             "g mail" to "gmail",
             "insta" to "instagram",
             "fb" to "facebook",
-            "tik tok" to "tiktok"
+            "tik tok" to "tiktok",
+            "note" to "notes",
+            "notepad" to "notes",
+            "notes app" to "notes",
+            "keep app" to "keep"
+        )
+
+        private val questionStartGuardRegex = Regex(
+            "^(?:who|what|when|where|why|which|whose|whom|how|explain|describe|define|tell\\s+me\\s+about|summarize|compare|is|are|was|were|did|do|does|can\\s+you\\s+explain|could\\s+you\\s+explain|what's|who's|how's|why's)\\b",
+            RegexOption.IGNORE_CASE
         )
 
         private val conversationalPrefixRegex = Regex(
@@ -458,7 +488,39 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             RegexOption.IGNORE_CASE
         )
         private val anyStrayActionTagRegex = Regex(
-            "\\[\\[ACTION:[^\\]]*]]|\\[ACTION:[^\\]]*]",
+            "\\[\\[ACTION:[^\\]]*]]|\\[ACTION:[^\\]]*]|(?:^|[\\s,;])ACTION:[A-Z_]+(?:\\|[^\\s,\\]]*)?",
+            RegexOption.IGNORE_CASE
+        )
+
+        // Cross-app UI automation regexes:
+        // e.g. "find in notes app the title \"steam app\" and open it"
+        private val appFindAndOpenRegex1 = Regex(
+            "^(?:find|search|look\\s+up|locate)\\s+(?:for\\s+)?in\\s+(?:the\\s+)?([a-z0-9\\s]{2,28}?)\\s+(?:app\\s+)?(.+?)\\s+(?:and|then)\\s+(?:open|tap|click|select)\\s+(?:it|that|this|the\\s+(?:note|item|file|result))?$",
+            RegexOption.IGNORE_CASE
+        )
+        // e.g. "in notes app find the title steam app and open it" / "in whatsapp search mom and open it"
+        private val appFindAndOpenRegex2 = Regex(
+            "^(?:open\\s+|go\\s+to\\s+|in\\s+)(?:the\\s+)?([a-z0-9\\s]{2,28}?)(?:\\s+app)?(?:\\s*,?\\s*and\\s+|\\s+)(?:find|search|look\\s+up|locate)\\s+(?:for\\s+)?(.+?)\\s*(?:(?:and|then)\\s+(?:open|tap|click|select)\\s+(?:it|that|this))?$",
+            RegexOption.IGNORE_CASE
+        )
+        // e.g. "find steam app in notes and open it" / "search for invoice in gmail and open it"
+        private val appFindAndOpenRegex3 = Regex(
+            "^(?:find|search|look\\s+up)\\s+(?:for\\s+)?(.+?)\\s+(?:in|inside)\\s+(?:the\\s+)?([a-z0-9\\s]{2,28}?)(?:\\s+app)?(?:\\s+(?:and|then)\\s+(?:open|tap|click|select)\\s+(?:it|that|this))?$",
+            RegexOption.IGNORE_CASE
+        )
+        // e.g. "open settings and tap battery" / "in spotify click library"
+        private val appTapElementRegex = Regex(
+            "^(?:(?:open|go\\s+to|in)\\s+(?:the\\s+)?([a-z0-9\\s]{2,28}?)(?:\\s+app)?(?:\\s*,?\\s*and\\s+|\\s+))?(?:tap|click|press|select)\\s+(?:on\\s+)?(?:the\\s+)?(.+?)(?:\\s+button|\\s+tab|\\s+icon)?$",
+            RegexOption.IGNORE_CASE
+        )
+        // e.g. "open notes and write buy milk" / "in notes create a note saying buy milk" / "take a note buy milk"
+        private val appCreateNoteRegex = Regex(
+            "^(?:(?:open|go\\s+to|in)\\s+(?:the\\s+)?([a-z0-9\\s]{2,28}?)(?:\\s+app)?(?:\\s*,?\\s*and\\s+|\\s+))?(?:create|make|add|write|take)\\s+(?:a\\s+)?(?:new\\s+)?note\\s+(?:saying\\s+|that\\s+says\\s+|titled\\s+)?(.+)$",
+            RegexOption.IGNORE_CASE
+        )
+        // e.g. "in discord type hello everyone"
+        private val appTypeTextRegex = Regex(
+            "^(?:(?:open|go\\s+to|in)\\s+(?:the\\s+)?([a-z0-9\\s]{2,28}?)(?:\\s+app)?(?:\\s*,?\\s*and\\s+|\\s+))(?:type|write|enter)\\s+(.+)$",
             RegexOption.IGNORE_CASE
         )
 
@@ -478,7 +540,11 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             val text = stripped.ifBlank { normalized }
             val lower = text.lowercase(Locale.US)
 
-            // 1. In-app search commands (check before generic "open <app>")
+            if (questionStartGuardRegex.containsMatchIn(lower)) {
+                return null
+            }
+
+            // 1. Fast dedicated intent handlers (YouTube/Google/Spotify/Maps)
             youtubeSearchRegex1.matchEntire(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }?.let {
                 return DeviceCommand.SearchYouTube(it)
             }
@@ -506,21 +572,19 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             if (flashlightOnRegex.containsMatchIn(lower)) return DeviceCommand.Flashlight(turnOn = true)
             if (flashlightOffRegex.containsMatchIn(lower)) return DeviceCommand.Flashlight(turnOn = false)
 
-            // 3. Natural Alarm parsing ("set an alarm for 7 in the morning", "wake me up at 6 30 tomorrow morning")
-            if (alarmIntentCueRegex.containsMatchIn(lower) && !lower.startsWith("what ") && !lower.startsWith("why ") && !lower.startsWith("how ")) {
+            // 3. Natural Alarm & Timer parsing
+            if (alarmIntentCueRegex.containsMatchIn(lower)) {
                 extractAlarmTime(text)?.let { (h24, min) ->
                     return DeviceCommand.SetAlarm(h24, min, null)
                 }
             }
-
-            // 4. Natural Timer parsing ("set a timer for 5 minutes", "give me a 2 minute 30 second timer")
-            if (timerIntentCueRegex.containsMatchIn(lower) && !lower.startsWith("what ") && !lower.startsWith("why ") && !lower.startsWith("how ")) {
+            if (timerIntentCueRegex.containsMatchIn(lower)) {
                 extractTimerSeconds(text)?.let { secs ->
                     return DeviceCommand.SetTimer(secs, null)
                 }
             }
 
-            // 5. Media controls
+            // 4. Media controls
             when {
                 lower in setOf("pause music", "pause media", "pause song", "stop music", "pause the music", "stop the music", "pause the song") ->
                     return DeviceCommand.MediaControl(MediaAction.PAUSE)
@@ -532,7 +596,7 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
                     return DeviceCommand.MediaControl(MediaAction.PREVIOUS)
             }
 
-            // 6. System quick panels & settings
+            // 5. System quick panels & settings
             when {
                 lower.contains("wi-fi") || lower.contains("wifi") -> {
                     if (lower.startsWith("open ") || lower.startsWith("turn ") || lower.startsWith("toggle ") || lower.startsWith("show ") || lower.startsWith("check ")) {
@@ -556,6 +620,9 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
                     return DeviceCommand.OpenCamera
             }
 
+            // 6. Cross-App UI Automation Commands (before generic "open <app>"!)
+            parseCrossAppTask(text, lower)?.let { return it }
+
             // 7. Generic "open <app>" / "launch <app>" / "go to <app>"
             openAppRegex.matchEntire(text)?.let { m ->
                 val rawApp = m.groupValues[1].trim()
@@ -568,6 +635,93 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             }
 
             return null
+        }
+
+        private fun parseCrossAppTask(text: String, lower: String): DeviceCommand.AppTask? {
+            if (lower in setOf("scroll down", "swipe down", "page down")) {
+                return DeviceCommand.AppTask(null, listOf(AppStep.Scroll(forward = true)))
+            }
+            if (lower in setOf("scroll up", "swipe up", "page up")) {
+                return DeviceCommand.AppTask(null, listOf(AppStep.Scroll(forward = false)))
+            }
+            if (lower in setOf("go back", "navigate back", "press back")) {
+                return DeviceCommand.AppTask(null, listOf(AppStep.GoBack))
+            }
+
+            appCreateNoteRegex.matchEntire(text)?.let { m ->
+                val appRaw = cleanAppNameArg(m.groupValues[1])?.ifBlank { "notes" } ?: "notes"
+                val content = cleanTargetQuery(m.groupValues[2])
+                if (content.isNotBlank()) {
+                    return DeviceCommand.AppTask(appRaw, listOf(AppStep.CreateNote(content)))
+                }
+            }
+
+            appFindAndOpenRegex1.matchEntire(text)?.let { m ->
+                val app = cleanAppNameArg(m.groupValues[1])
+                val target = cleanTargetQuery(m.groupValues[2])
+                if (!app.isNullOrBlank() && target.isNotBlank()) {
+                    return DeviceCommand.AppTask(app, listOf(AppStep.SearchAndOpen(target)))
+                }
+            }
+
+            appFindAndOpenRegex2.matchEntire(text)?.let { m ->
+                val app = cleanAppNameArg(m.groupValues[1])
+                val target = cleanTargetQuery(m.groupValues[2])
+                val wantsOpen = Regex("\\b(?:and|then)\\s+(?:open|tap|click|select)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
+                    Regex("\\bfind\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+                if (!app.isNullOrBlank() && target.isNotBlank()) {
+                    val step = if (wantsOpen) AppStep.SearchAndOpen(target) else AppStep.SearchInApp(target)
+                    return DeviceCommand.AppTask(app, listOf(step))
+                }
+            }
+
+            appFindAndOpenRegex3.matchEntire(text)?.let { m ->
+                val target = cleanTargetQuery(m.groupValues[1])
+                val app = cleanAppNameArg(m.groupValues[2])
+                val wantsOpen = Regex("\\b(?:and|then)\\s+(?:open|tap|click|select)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
+                    Regex("^find\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
+                if (!app.isNullOrBlank() && target.isNotBlank()) {
+                    val step = if (wantsOpen) AppStep.SearchAndOpen(target) else AppStep.SearchInApp(target)
+                    return DeviceCommand.AppTask(app, listOf(step))
+                }
+            }
+
+            appTapElementRegex.matchEntire(text)?.let { m ->
+                val app = cleanAppNameArg(m.groupValues[1])
+                val target = cleanTargetQuery(m.groupValues[2])
+                if (target.isNotBlank()) {
+                    return DeviceCommand.AppTask(app, listOf(AppStep.FindAndTap(target)))
+                }
+            }
+
+            appTypeTextRegex.matchEntire(text)?.let { m ->
+                val app = cleanAppNameArg(m.groupValues[1])
+                val content = cleanTargetQuery(m.groupValues[2])
+                if (content.isNotBlank()) {
+                    return DeviceCommand.AppTask(app, listOf(AppStep.TypeText(content)))
+                }
+            }
+
+            return null
+        }
+
+        private fun cleanAppNameArg(raw: String?): String? {
+            val cleaned = raw.orEmpty()
+                .trim()
+                .removeSuffix(" app")
+                .removeSuffix(" application")
+                .trim()
+            if (cleaned.isEmpty()) return null
+            val lower = cleaned.lowercase(Locale.US)
+            return APP_ALIASES[lower] ?: lower
+        }
+
+        private fun cleanTargetQuery(raw: String): String {
+            var q = raw.trim()
+            q = q.replace(Regex("^(?:the\\s+)?(?:title|name|note|item|file|contact|page)\\s+(?:called|named|titled)?\\s*", RegexOption.IGNORE_CASE), "")
+            q = q.replace(Regex("^(?:called|named|titled)\\s+", RegexOption.IGNORE_CASE), "")
+            q = q.trim().trim('"', '\'', '“', '”', '‘', '’').trim()
+            return q
         }
 
         /**
@@ -621,8 +775,40 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             }
         }
 
+        fun parseStructuredClassifierLine(raw: String): DeviceCommand? {
+            val firstLine = raw.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.isNotBlank() } ?: return null
+            if (firstLine.equals("NONE", ignoreCase = true)) return null
+            val parts = firstLine.split("|").map { it.trim() }
+            val action = parts.firstOrNull()?.uppercase(Locale.US) ?: return null
+            val arg1 = parts.getOrNull(1).orEmpty()
+            val arg2 = parts.getOrNull(2).orEmpty()
+            return when (action) {
+                "APP_FIND_OPEN" -> if (arg1.isNotBlank() && arg2.isNotBlank()) {
+                    DeviceCommand.AppTask(cleanAppNameArg(arg1), listOf(AppStep.SearchAndOpen(cleanTargetQuery(arg2))))
+                } else null
+                "CAMERA" -> DeviceCommand.OpenCamera
+                else -> parseLlmActionTag("[[ACTION:$action|$arg1]]")
+            }
+        }
+
+        fun containsOnlyActionGarbage(text: String): Boolean {
+            val stripped = stripActionTags(text)
+            return stripped.isBlank()
+        }
+
         fun stripActionTags(text: String): String {
-            return text.replace(anyStrayActionTagRegex, "").replace(Regex("\\s+"), " ").trim()
+            if (!text.contains("ACTION:", ignoreCase = true)) return text.trim()
+            return text
+                .replace(anyStrayActionTagRegex, "")
+                .replace(Regex("[ \\t]*[,;]+[ \\t]*(?=\\n|$)"), "")
+                .replace(Regex("^[ \\t]*[,;]+[ \\t]*", RegexOption.MULTILINE), "")
+                .replace(Regex("[ \\t]{2,}"), " ")
+                .replace(Regex("\\n{3,}"), "\n\n")
+                .trim()
+                .trim(',', ';')
+                .trim()
         }
 
         private fun isAppNameOnly(target: String): Boolean {

@@ -23,10 +23,6 @@ import androidx.core.content.ContextCompat
 import com.turnedoff.app.MainActivity
 import com.turnedoff.app.R
 import com.turnedoff.app.TurnedOffApp
-import com.turnedoff.app.ai.LocalDeterministicSolver
-import com.turnedoff.app.ai.QueryIntent
-import com.turnedoff.app.data.ChatMessage
-import com.turnedoff.app.data.MessageRole
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,8 +30,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 /**
@@ -530,145 +524,30 @@ class JarvisVoiceService : Service() {
                     return@launch
                 }
 
-                // Layer 1 Wake-Gated Device Control: ONLY allowed when the JARVIS popup was summoned first ("Jarvis Assemble")
-                val parsedDeviceCommand = if (summonedActive) {
-                    JarvisDeviceCommandExecutor.parseCommand(question)
-                } else null
+                val outcome = runCatching {
+                    app.intentDispatcher.dispatch(
+                        rawInput = question,
+                        allowDeviceControlRouting = summonedActive
+                    )
+                }.getOrNull()
 
-                if (parsedDeviceCommand != null) {
-                    val allowed = app.preferences.settings.value.jarvisDeviceControlEnabled
-                    val cmdResult = app.deviceCommandExecutor.execute(parsedDeviceCommand, allowed)
-                    withContext(Dispatchers.IO) {
-                        runCatching {
-                            app.database.insertChatMessage(
-                                ChatMessage(
-                                    role = MessageRole.USER,
-                                    content = question,
-                                    timestamp = System.currentTimeMillis()
-                                )
-                            )
-                            app.database.insertChatMessage(
-                                ChatMessage(
-                                    role = MessageRole.ASSISTANT,
-                                    content = cmdResult.displayMessage,
-                                    engineUsed = if (cmdResult.executed) "JARVIS · Device Control" else "JARVIS · Permission Required",
-                                    timestamp = System.currentTimeMillis()
-                                )
-                            )
-                        }
+                if (outcome != null) {
+                    val holdMs = if (outcome.isDeviceCommand) {
+                        if (outcome.commandExecuted) 6500L else 12000L
+                    } else {
+                        15000L
                     }
                     speakAnswerAndFinish(
-                        displayAnswer = cmdResult.displayMessage,
-                        spokenText = cmdResult.spokenMessage,
-                        keepVisibleMs = if (cmdResult.executed) 6500L else 12000L
+                        displayAnswer = outcome.displayAnswer,
+                        spokenText = outcome.spokenText,
+                        keepVisibleMs = holdMs
                     )
-                    return@launch
-                }
-
-                val allowSemanticActions = summonedActive && app.preferences.settings.value.jarvisDeviceControlEnabled
-                val response = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val priorHistory = app.database.getChatMessages(limit = 20).takeLast(6)
-                        app.database.insertChatMessage(
-                            ChatMessage(
-                                role = MessageRole.USER,
-                                content = question,
-                                timestamp = System.currentTimeMillis()
-                            )
-                        )
-                        val deterministic = LocalDeterministicSolver.trySolve(question)
-                        var retrieval = app.ragEngine.retrieve(question, limit = 5)
-                        val isOnline = app.connectivityObserver.status.value.isOnline
-                        var learnedOnline = false
-
-                        // Hard 4s timeout on online lookup so Wi-Fi ON NEVER stalls or drops voice answers!
-                        if (deterministic == null && isOnline &&
-                            (!retrieval.hasStrongMatch || retrieval.intent == QueryIntent.NEWS_BRIEFING)
-                        ) {
-                            val fetched = withTimeoutOrNull(4000L) {
-                                app.broadKnowledgeFetcher.fetchBroadKnowledge(
-                                    query = question,
-                                    intent = retrieval.intent,
-                                    includeNews = retrieval.intent == QueryIntent.NEWS_BRIEFING
-                                )
-                            }.orEmpty()
-                            if (fetched.isNotEmpty()) {
-                                app.database.upsertArticles(fetched)
-                                learnedOnline = true
-                                retrieval = app.ragEngine.retrieve(question, limit = 5)
-                            }
-                        }
-                        val settings = app.preferences.settings.value
-                        val res = app.llmEngine.answerWithRag(
-                            userQuery = question,
-                            retrieval = retrieval,
-                            totalCachedArticles = app.database.getArticleCount(),
-                            lastSyncTimestamp = settings.lastSyncTimestamp,
-                            activeModelPath = settings.activeModelPath,
-                            activeModelName = settings.activeModelName,
-                            maxTokens = settings.maxTokens,
-                            isOnline = isOnline,
-                            justLearnedOnline = learnedOnline,
-                            recentHistory = priorHistory,
-                            allowDeviceActionTags = allowSemanticActions
-                        )
-                        res
-                    }.getOrNull()
-                }
-
-                // Layer 2 Semantic Action Execution: if the local LLM recognized an indirect human device command!
-                val llmActionCmd = if (allowSemanticActions && response != null) {
-                    JarvisDeviceCommandExecutor.parseLlmActionTag(response.answer)
-                } else null
-
-                if (llmActionCmd != null) {
-                    val cmdResult = app.deviceCommandExecutor.execute(llmActionCmd, deviceControlPermitted = true)
-                    withContext(Dispatchers.IO) {
-                        runCatching {
-                            app.database.insertChatMessage(
-                                ChatMessage(
-                                    role = MessageRole.ASSISTANT,
-                                    content = cmdResult.displayMessage,
-                                    engineUsed = "JARVIS · Smart Device Control",
-                                    timestamp = System.currentTimeMillis()
-                                )
-                            )
-                        }
-                    }
+                } else {
                     speakAnswerAndFinish(
-                        displayAnswer = cmdResult.displayMessage,
-                        spokenText = cmdResult.spokenMessage,
-                        keepVisibleMs = 6500L
+                        "Sorry, I ran into an issue answering that. Tap Ask to try again.",
+                        "Sorry, I ran into an issue answering that. Tap Ask to try again."
                     )
-                    return@launch
                 }
-
-                val cleanAnswer = response?.answer?.let { JarvisDeviceCommandExecutor.stripActionTags(it) }
-                if (response != null && !cleanAnswer.isNullOrBlank()) {
-                    withContext(Dispatchers.IO) {
-                        runCatching {
-                            app.database.insertChatMessage(
-                                ChatMessage(
-                                    role = MessageRole.ASSISTANT,
-                                    content = cleanAnswer,
-                                    citations = response.citations,
-                                    engineUsed = response.engineUsed,
-                                    timestamp = System.currentTimeMillis(),
-                                    canQueue = response.canQueue,
-                                    queuedQuery = if (response.canQueue) question else null
-                                )
-                            )
-                        }
-                    }
-                }
-
-                val fullDisplay = cleanAnswer?.ifBlank { "I answered your question." }
-                    ?: "Sorry, I ran into an issue answering that. Tap Ask to try again."
-                val spoken = response?.spokenSummary
-                    ?.let { JarvisDeviceCommandExecutor.stripActionTags(it) }
-                    ?.ifBlank { fullDisplay }
-                    ?: fullDisplay
-                speakAnswerAndFinish(fullDisplay, spoken)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {

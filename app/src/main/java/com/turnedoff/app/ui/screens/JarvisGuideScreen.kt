@@ -42,6 +42,7 @@ fun JarvisGuideScreen(
     hasOverlayPermission: Boolean,
     hasNotificationPermission: Boolean,
     hasCameraPermission: Boolean,
+    hasAccessibilityPermission: Boolean,
     onToggleBackgroundJarvis: (Boolean) -> Unit,
     onToggleAutoSpeak: (Boolean) -> Unit,
     onToggleDeviceControl: (Boolean) -> Unit,
@@ -57,6 +58,8 @@ fun JarvisGuideScreen(
     onRequestOverlayPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestCameraPermission: () -> Unit,
+    onRequestAccessibilityPermission: () -> Unit,
+    onClearLearnedApps: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val voice = state.jarvisVoiceState
@@ -409,7 +412,7 @@ fun JarvisGuideScreen(
                             color = TurnedOffColors.TextPrimary
                         )
                         Text(
-                            text = "Strictly wake-gated: ONLY executes after you say \"Jarvis Assemble\" and the popup appears. Lets you open apps, search YouTube/Google/Spotify/Maps, toggle flashlight, set timers/alarms, and control music.",
+                            text = "JARVIS automatically toggles to Device Control whenever you give an instruction (and stays in clean Q&A mode for questions). Works for opening apps, searching, flashlight, alarms/timers, music, and cross-app UI control.",
                             style = MaterialTheme.typography.labelSmall,
                             color = TurnedOffColors.TextSecondary
                         )
@@ -422,6 +425,24 @@ fun JarvisGuideScreen(
                             checkedTrackColor = TurnedOffColors.Emerald
                         )
                     )
+                }
+
+                if (state.learnedAppCount > 0) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Learned App UI Layouts: ${state.learnedAppCount} app(s) (structural IDs only, private content ignored)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TurnedOffColors.TextSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onClearLearnedApps) {
+                            Text("Clear", color = TurnedOffColors.Coral)
+                        }
+                    }
                 }
             }
         }
@@ -457,6 +478,13 @@ fun JarvisGuideScreen(
                     actionLabel = "Grant Camera",
                     onClick = onRequestCameraPermission
                 )
+                PermissionRow(
+                    title = "5. Cross-App UI Controller (Accessibility)",
+                    detail = "Lets JARVIS read app screens on command and find/open items inside any app (e.g., Notes, Settings, WhatsApp). Passwords, payments, and delete buttons are always blocked.",
+                    granted = hasAccessibilityPermission,
+                    actionLabel = "Enable Service",
+                    onClick = onRequestAccessibilityPermission
+                )
             }
         }
 
@@ -485,8 +513,8 @@ fun JarvisGuideScreen(
                 )
                 InstructionStep(
                     number = "5",
-                    heading = "Wake-Gated Device Control (Permission-Only)",
-                    body = "Enable \"Allow JARVIS Device Control\" above. Always summon JARVIS first by saying \"Jarvis Assemble\" so the floating robot popup appears—then command: \"Open YouTube\", \"Search lofi beats on YouTube\", \"Search pizza near me on Maps\", \"Turn on flashlight\", \"Set a timer for 5 minutes\", \"Set an alarm for 7:30 AM\", \"Pause music\", or \"Open Wi-Fi settings\"."
+                    heading = "Dual-Mode Device & Cross-App Control (Secure)",
+                    body = "Enable \"Allow JARVIS Device Control\" and optionally \"JARVIS App Controller\" above. Ask normal questions anytime and JARVIS answers directly; give commands like \"Find in notes app the title steam app and open it\", \"In settings tap battery\", \"Take a note buy milk\", \"Set an alarm for 7:30 AM\", or \"Turn on flashlight\" and JARVIS automatically switches to Device Control."
                 )
                 InstructionStep(
                     number = "6",

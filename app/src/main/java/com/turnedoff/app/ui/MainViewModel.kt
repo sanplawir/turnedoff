@@ -20,6 +20,7 @@ import com.turnedoff.app.sync.NotificationHelper
 import com.turnedoff.app.sync.SyncScheduler
 import com.turnedoff.app.update.AppUpdateChecker
 import com.turnedoff.app.update.AppUpdateInfo
+import com.turnedoff.app.voice.JarvisDeviceCommandExecutor
 import com.turnedoff.app.voice.JarvisInAppVoiceController
 import com.turnedoff.app.voice.JarvisMode
 import com.turnedoff.app.voice.JarvisStateBus
@@ -33,7 +34,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 data class MainUiState(
     val messages: List<ChatMessage> = emptyList(),
@@ -70,18 +70,17 @@ data class MainUiState(
     val offlineVoicePackBytes: Long = 0L,
     val isDownloadingVoicePack: Boolean = false,
     val voicePackProgress: Float = 0f,
-    val voicePackStatusText: String = ""
+    val voicePackStatusText: String = "",
+    val learnedAppCount: Int = 0
 )
 
 class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
 
     private val db = app.database
     private val prefs = app.preferences
-    private val ragEngine = app.ragEngine
     private val llmEngine = app.llmEngine
     private val modelManager = app.modelManager
     private val offlineVoiceModelManager = app.offlineVoiceModelManager
-    private val broadKnowledgeFetcher = app.broadKnowledgeFetcher
     private val syncRepository = app.syncRepository
     private val updateChecker = app.updateChecker
     private val selfUpdater = app.selfUpdater
@@ -262,7 +261,10 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
             runCatching {
                 val currentSearch = _uiState.value.articleSearchQuery
                 val currentCategory = _uiState.value.selectedFeedCategory
-                val messages = db.getChatMessages()
+                val messages = db.getChatMessages().filterNot {
+                    it.role == MessageRole.ASSISTANT &&
+                        JarvisDeviceCommandExecutor.containsOnlyActionGarbage(it.content)
+                }
                 val feeds = db.getAllFeeds()
                 val articles = loadArticlesFiltered(currentSearch, currentCategory)
                 val totalCount = db.getArticleCount()
@@ -273,6 +275,7 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                 val neuralPackReady = offlineVoiceModelManager.isNeuralModelInstalled()
                 val voicePackReady = offlineVoiceModelManager.isVoiceModelInstalled()
                 val voicePackBytes = offlineVoiceModelManager.getInstalledSizeBytes()
+                val learnedApps = app.appUiMemoryStore.getLearnedAppCount()
 
                 // Clear stale activeModelPath if model file was removed externally
                 var currentSettings = prefs.settings.value
@@ -308,6 +311,7 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                         isOfflineVoicePackInstalled = voicePackReady,
                         isNeuralVoicePackInstalled = neuralPackReady,
                         offlineVoicePackBytes = voicePackBytes,
+                        learnedAppCount = learnedApps,
                         statusBanner = autoDetectedBanner ?: it.statusBanner
                     )
                 }
@@ -332,83 +336,21 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
         viewModelScope.launch {
             _uiState.update { it.copy(isThinking = true) }
             try {
-                val priorHistory = withContext(Dispatchers.IO) {
-                    db.getChatMessages(limit = 20).takeLast(6)
-                }
+                val outcome = app.intentDispatcher.dispatch(
+                    rawInput = question,
+                    allowDeviceControlRouting = true,
+                    onUserMessagePersisted = { refreshMessagesOnly() }
+                )
 
-                withContext(Dispatchers.IO) {
-                    db.insertChatMessage(
-                        ChatMessage(
-                            role = MessageRole.USER,
-                            content = question,
-                            timestamp = System.currentTimeMillis()
-                        )
-                    )
-                }
-                refreshMessagesOnly()
-
-                var learnedNewOnline = false
-                val response = withContext(Dispatchers.IO) {
-                    val isOnline = _uiState.value.networkStatus.isOnline
-                    val deterministic = com.turnedoff.app.ai.LocalDeterministicSolver.trySolve(question)
-                    var retrieval = ragEngine.retrieve(question, limit = 5)
-
-                    // When online & not a pure math/clock prompt, learn verified Wikipedia/DuckDuckGo knowledge
-                    // (and Google News RSS ONLY when the user actually has news/current-events intent!)
-                    if (deterministic == null && isOnline &&
-                        (!retrieval.hasStrongMatch || retrieval.intent == com.turnedoff.app.ai.QueryIntent.NEWS_BRIEFING)
-                    ) {
-                        val fetched = withTimeoutOrNull(4200L) {
-                            broadKnowledgeFetcher.fetchBroadKnowledge(
-                                query = question,
-                                intent = retrieval.intent,
-                                includeNews = retrieval.intent == com.turnedoff.app.ai.QueryIntent.NEWS_BRIEFING
-                            )
-                        }.orEmpty()
-                        if (fetched.isNotEmpty()) {
-                            db.upsertArticles(fetched)
-                            learnedNewOnline = true
-                            retrieval = ragEngine.retrieve(question, limit = 5)
-                        }
-                    }
-
-                    val settings = prefs.settings.value
-                    llmEngine.answerWithRag(
-                        userQuery = question,
-                        retrieval = retrieval,
-                        totalCachedArticles = db.getArticleCount(),
-                        lastSyncTimestamp = settings.lastSyncTimestamp,
-                        activeModelPath = settings.activeModelPath,
-                        activeModelName = settings.activeModelName,
-                        maxTokens = settings.maxTokens,
-                        isOnline = isOnline,
-                        justLearnedOnline = learnedNewOnline,
-                        recentHistory = priorHistory
-                    )
-                }
-
-                withContext(Dispatchers.IO) {
-                    db.insertChatMessage(
-                        ChatMessage(
-                            role = MessageRole.ASSISTANT,
-                            content = response.answer,
-                            citations = response.citations,
-                            engineUsed = response.engineUsed,
-                            timestamp = System.currentTimeMillis(),
-                            canQueue = response.canQueue,
-                            queuedQuery = if (response.canQueue) question else null
-                        )
-                    )
-                }
-                if (learnedNewOnline) {
+                if (outcome.learnedNewOnline) {
                     refreshAllState()
                 } else {
                     refreshMessagesOnly()
                 }
 
                 if (fromVoice && prefs.settings.value.jarvisAutoSpeak) {
-                    val toSpeak = response.spokenSummary.ifBlank {
-                        com.turnedoff.app.ai.OnDeviceLlmEngine.cleanForSpeech(response.answer)
+                    val toSpeak = outcome.spokenText.ifBlank {
+                        com.turnedoff.app.ai.OnDeviceLlmEngine.cleanForSpeech(outcome.displayAnswer)
                     }
                     inAppVoice.speak(toSpeak)
                 } else if (fromVoice) {
@@ -585,8 +527,21 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
             .onFailure { showBanner("Grant Microphone & Floating Overlay permissions first.") }
     }
 
+    fun clearLearnedAppLayouts() {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.appUiMemoryStore.clearAll()
+            _uiState.update { it.copy(learnedAppCount = 0) }
+            showBanner("Cleared learned app UI layouts.")
+        }
+    }
+
     private suspend fun refreshMessagesOnly() {
-        val msgs = withContext(Dispatchers.IO) { db.getChatMessages() }
+        val msgs = withContext(Dispatchers.IO) {
+            db.getChatMessages().filterNot {
+                it.role == MessageRole.ASSISTANT &&
+                    JarvisDeviceCommandExecutor.containsOnlyActionGarbage(it.content)
+            }
+        }
         _uiState.update { it.copy(messages = msgs) }
     }
 

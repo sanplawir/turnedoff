@@ -378,7 +378,7 @@ class TurnedOffDatabase(context: Context) :
     fun getChatMessages(limit: Int = 100): List<ChatMessage> {
         val list = mutableListOf<ChatMessage>()
         readableDatabase.rawQuery(
-            "SELECT * FROM chat_messages ORDER BY timestamp ASC, id ASC LIMIT ?",
+            "SELECT * FROM (SELECT * FROM chat_messages ORDER BY timestamp DESC, id DESC LIMIT ?) ORDER BY timestamp ASC, id ASC",
             arrayOf(limit.toString())
         ).use { c ->
             while (c.moveToNext()) list.add(c.toChatMessage())

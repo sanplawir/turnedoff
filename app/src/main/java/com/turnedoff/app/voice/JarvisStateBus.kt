@@ -13,9 +13,15 @@ enum class JarvisMode {
     SPEAKING
 }
 
+enum class JarvisMemoryMode {
+    QA_CONVERSATION,
+    DEVICE_CONTROL
+}
+
 data class JarvisVoiceState(
     val isBackgroundRunning: Boolean = false,
     val mode: JarvisMode = JarvisMode.IDLE,
+    val activeMemoryMode: JarvisMemoryMode = JarvisMemoryMode.QA_CONVERSATION,
     val liveSubtitle: String = "",
     val lastTranscript: String = "",
     val micLevel: Float = 0f,
