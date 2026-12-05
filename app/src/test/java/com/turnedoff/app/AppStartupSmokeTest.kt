@@ -62,6 +62,50 @@ class AppStartupSmokeTest {
         assertEquals(1, app.database.upsertArticles(listOf(wikiSample!!)))
         assertTrue(app.ragEngine.retrieve("how does photosynthesis work").hasStrongMatch)
 
+        // Verify deep conceptual questions are NOT hijacked by unrelated RSS news sharing one common word
+        app.database.upsertArticles(
+            listOf(
+                Article(
+                    feedId = feeds.first().id,
+                    title = "People Gather for Annual City Light Festival",
+                    summary = "Thousands of people visited the downtown light display.",
+                    content = "People enjoyed music and glowing street light sculptures downtown.",
+                    url = "https://example.com/city-light-festival",
+                    sourceName = "BBC World News",
+                    category = FeedCategory.WORLD,
+                    publishedAt = System.currentTimeMillis(),
+                    syncedAt = System.currentTimeMillis(),
+                    contentHash = "city-light-festival-hash"
+                )
+            )
+        )
+        assertTrue(
+            "Unrelated RSS news must NOT hijack 'How does gravity bend light?'",
+            !app.ragEngine.retrieve("How does gravity bend light?").hasStrongMatch
+        )
+        assertTrue(
+            "Unrelated RSS news must NOT hijack 'Why do people procrastinate?'",
+            !app.ragEngine.retrieve("Why do people procrastinate?").hasStrongMatch
+        )
+
+        // Verify multi-turn conversation history formatting in OnDeviceLlmEngine
+        val deepPrompt = app.llmEngine.buildUnrestrictedDeepPrompt(
+            userQuery = "Can you explain the second point more simply?",
+            isOfflineRealtime = false,
+            recentHistory = listOf(
+                com.turnedoff.app.data.ChatMessage(
+                    role = com.turnedoff.app.data.MessageRole.USER,
+                    content = "Why does gravity bend light?"
+                ),
+                com.turnedoff.app.data.ChatMessage(
+                    role = com.turnedoff.app.data.MessageRole.ASSISTANT,
+                    content = "Massive objects curve spacetime, so light follows curved geodesics."
+                )
+            )
+        )
+        assertTrue(deepPrompt.contains("Recent Conversation:"))
+        assertTrue(deepPrompt.contains("curve spacetime"))
+
         // Verify explicit non-reflective ViewModel factory works
         val vm = MainViewModel.factory(app).create(MainViewModel::class.java)
         assertNotNull(vm)

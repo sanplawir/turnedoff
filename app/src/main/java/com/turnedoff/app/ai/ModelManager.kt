@@ -44,11 +44,11 @@ class ModelManager(private val context: Context) {
         ),
         ModelCatalogItem(
             id = "qwen25-1.5b",
-            name = "Qwen 2.5 1.5B (Standard)",
-            tier = "Standard",
+            name = "Qwen 2.5 1.5B (Recommended)",
+            tier = "Recommended",
             sizeLabel = "~1.5 GB",
             ramRequired = "6 GB+ RAM",
-            description = "Balanced open-weight LiteRT model with higher comprehension and grounded citations.",
+            description = "Recommended for deep understanding, multi-turn JARVIS reasoning, coding, and nuanced offline answers.",
             downloadUrl = "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task",
             fileName = "Qwen2.5-1.5B-Instruct_q8.task"
         )

@@ -269,6 +269,7 @@ class JarvisVoiceService : Service() {
 
             val response = withContext(Dispatchers.IO) {
                 runCatching {
+                    val priorHistory = app.database.getChatMessages(limit = 20).takeLast(6)
                     app.database.insertChatMessage(
                         ChatMessage(
                             role = MessageRole.USER,
@@ -279,10 +280,11 @@ class JarvisVoiceService : Service() {
                     var retrieval = app.ragEngine.retrieve(question, limit = 5)
                     val isOnline = app.connectivityObserver.status.value.isOnline
                     var learnedOnline = false
-                    if (isOnline && (!retrieval.hasStrongMatch || com.turnedoff.app.ai.OnDeviceLlmEngine.isRealtimeOrBreakingQuery(question))) {
+                    if (isOnline && (!retrieval.hasStrongMatch || retrieval.intent == com.turnedoff.app.ai.QueryIntent.NEWS_BRIEFING)) {
                         val fetched = app.broadKnowledgeFetcher.fetchBroadKnowledge(
                             query = question,
-                            includeNews = com.turnedoff.app.ai.OnDeviceLlmEngine.isRealtimeOrBreakingQuery(question) || retrieval.scoredArticles.isEmpty()
+                            intent = retrieval.intent,
+                            includeNews = retrieval.intent == com.turnedoff.app.ai.QueryIntent.NEWS_BRIEFING
                         )
                         if (fetched.isNotEmpty()) {
                             app.database.upsertArticles(fetched)
@@ -300,7 +302,8 @@ class JarvisVoiceService : Service() {
                         activeModelName = settings.activeModelName,
                         maxTokens = settings.maxTokens,
                         isOnline = isOnline,
-                        justLearnedOnline = learnedOnline
+                        justLearnedOnline = learnedOnline,
+                        recentHistory = priorHistory
                     )
                     app.database.insertChatMessage(
                         ChatMessage(

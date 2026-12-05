@@ -2,6 +2,7 @@ package com.turnedoff.app
 
 import com.turnedoff.app.ai.LocalRagSearchEngine
 import com.turnedoff.app.ai.OfflineSynthesizer
+import com.turnedoff.app.ai.QueryIntent
 import com.turnedoff.app.ai.RagRetrievalResult
 import com.turnedoff.app.ai.ScoredArticle
 import com.turnedoff.app.data.Article
@@ -27,10 +28,46 @@ class RagAndSynthesizerTest {
     }
 
     @Test
-    fun detectsCategoriesAndBroadDigestIntent() {
+    fun classifiesNewsDeepReasoningAndFactualIntentsAccurately() {
+        assertEquals(QueryIntent.NEWS_BRIEFING, LocalRagSearchEngine.classifyIntent("Summarize today's news"))
+        assertEquals(QueryIntent.NEWS_BRIEFING, LocalRagSearchEngine.classifyIntent("What is the latest in tech?"))
+        assertEquals(QueryIntent.DEEP_REASONING, LocalRagSearchEngine.classifyIntent("Why do people procrastinate?"))
+        assertEquals(QueryIntent.DEEP_REASONING, LocalRagSearchEngine.classifyIntent("How does gravity bend light?"))
+        assertEquals(QueryIntent.DEEP_REASONING, LocalRagSearchEngine.classifyIntent("Explain the difference between TCP and UDP"))
+        assertEquals(QueryIntent.FACTUAL_TOPIC, LocalRagSearchEngine.classifyIntent("Photosynthesis"))
+
         assertEquals(FeedCategory.TECH, LocalRagSearchEngine.detectCategory("Latest in technology and AI chips"))
         assertEquals(FeedCategory.SPORTS, LocalRagSearchEngine.detectCategory("Who won the football championship?"))
         assertTrue(LocalRagSearchEngine.isBroadSummaryIntent("Summarize today's news"))
+    }
+
+    @Test
+    fun rejectsSingleWordOverlapIrrelevantArticles() {
+        val unrelatedNews = Article(
+            id = 99L,
+            feedId = 1L,
+            title = "City Installs New LED Street Light Along Downtown Bridge",
+            summary = "Local officials say the new LED fixtures reduce electricity bills.",
+            content = "Local officials upgraded street lighting across downtown intersections.",
+            url = "https://example.com/street-light",
+            sourceName = "BBC World News",
+            category = FeedCategory.WORLD,
+            publishedAt = System.currentTimeMillis(),
+            syncedAt = System.currentTimeMillis(),
+            contentHash = "light-news"
+        )
+        val queryTerms = LocalRagSearchEngine.extractSearchTerms("How does gravity bend light?")
+        val scored = LocalRagSearchEngine.scoreArticleRelevance(
+            article = unrelatedNews,
+            queryTerms = queryTerms,
+            exactPhrase = queryTerms.take(3).joinToString(" "),
+            bm25Score = 9.0,
+            nowMillis = System.currentTimeMillis()
+        )
+        assertFalse(
+            "Single-word overlap ('light') must NOT pass strict relevance filter",
+            LocalRagSearchEngine.isArticleStrictlyRelevant(scored, queryTerms, null, unrelatedNews)
+        )
     }
 
     @Test
@@ -38,6 +75,7 @@ class RagAndSynthesizerTest {
         val emptyRetrieval = RagRetrievalResult(
             scoredArticles = emptyList(),
             queryTerms = listOf("quantum", "potato"),
+            intent = QueryIntent.FACTUAL_TOPIC,
             isBroadDigest = false,
             detectedCategory = null,
             hasStrongMatch = false
@@ -69,8 +107,9 @@ class RagAndSynthesizerTest {
             contentHash = "abc123"
         )
         val retrieval = RagRetrievalResult(
-            scoredArticles = listOf(ScoredArticle(article, 12.5, setOf("mobile", "litert"))),
+            scoredArticles = listOf(ScoredArticle(article, 12.5, setOf("mobile", "litert"), 1.0)),
             queryTerms = listOf("mobile", "litert"),
+            intent = QueryIntent.NEWS_BRIEFING,
             isBroadDigest = false,
             detectedCategory = FeedCategory.TECH,
             hasStrongMatch = true

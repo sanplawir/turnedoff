@@ -171,8 +171,13 @@ class NewsSyncRepository(
         for (item in pending) {
             db.updateQueuedQueryStatus(item.id, QueueStatus.FETCHING)
             try {
-                // Fetch broad online knowledge (Wikipedia + DuckDuckGo + Google News RSS) & save to offline vault
-                val fetched = broadKnowledgeFetcher.fetchBroadKnowledge(item.query, includeNews = true)
+                // Fetch verified broad online knowledge (news RSS only when news intent applies)
+                val queryIntent = LocalRagSearchEngine.classifyIntent(item.query)
+                val fetched = broadKnowledgeFetcher.fetchBroadKnowledge(
+                    query = item.query,
+                    intent = queryIntent,
+                    includeNews = queryIntent == com.turnedoff.app.ai.QueryIntent.NEWS_BRIEFING
+                )
                 if (fetched.isNotEmpty()) {
                     db.upsertArticles(fetched)
                 }

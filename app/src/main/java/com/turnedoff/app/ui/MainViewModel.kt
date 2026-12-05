@@ -222,6 +222,10 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
         viewModelScope.launch {
             _uiState.update { it.copy(isThinking = true) }
             try {
+                val priorHistory = withContext(Dispatchers.IO) {
+                    db.getChatMessages(limit = 20).takeLast(6)
+                }
+
                 withContext(Dispatchers.IO) {
                     db.insertChatMessage(
                         ChatMessage(
@@ -239,14 +243,15 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                     val deterministic = com.turnedoff.app.ai.LocalDeterministicSolver.trySolve(question)
                     var retrieval = ragEngine.retrieve(question, limit = 5)
 
-                    // When online & not a pure math/clock prompt, learn broad knowledge (Wikipedia + DuckDuckGo + News)
-                    // and save it permanently into the local SQLite FTS5 vault for future offline recall!
+                    // When online & not a pure math/clock prompt, learn verified Wikipedia/DuckDuckGo knowledge
+                    // (and Google News RSS ONLY when the user actually has news/current-events intent!)
                     if (deterministic == null && isOnline &&
-                        (!retrieval.hasStrongMatch || com.turnedoff.app.ai.OnDeviceLlmEngine.isRealtimeOrBreakingQuery(question))
+                        (!retrieval.hasStrongMatch || retrieval.intent == com.turnedoff.app.ai.QueryIntent.NEWS_BRIEFING)
                     ) {
                         val fetched = broadKnowledgeFetcher.fetchBroadKnowledge(
                             query = question,
-                            includeNews = com.turnedoff.app.ai.OnDeviceLlmEngine.isRealtimeOrBreakingQuery(question) || retrieval.scoredArticles.isEmpty()
+                            intent = retrieval.intent,
+                            includeNews = retrieval.intent == com.turnedoff.app.ai.QueryIntent.NEWS_BRIEFING
                         )
                         if (fetched.isNotEmpty()) {
                             db.upsertArticles(fetched)
@@ -265,7 +270,8 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                         activeModelName = settings.activeModelName,
                         maxTokens = settings.maxTokens,
                         isOnline = isOnline,
-                        justLearnedOnline = learnedNewOnline
+                        justLearnedOnline = learnedNewOnline,
+                        recentHistory = priorHistory
                     )
                 }
 

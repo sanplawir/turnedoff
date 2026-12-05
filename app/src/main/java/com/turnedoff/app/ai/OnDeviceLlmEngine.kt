@@ -4,7 +4,10 @@ package com.turnedoff.app.ai
 
 import android.content.Context
 import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.turnedoff.app.data.Article
+import com.turnedoff.app.data.ChatMessage
 import com.turnedoff.app.data.Citation
+import com.turnedoff.app.data.MessageRole
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -15,11 +18,10 @@ import java.util.Locale
 /**
  * JARVIS unified AI engine inside turnedoff:
  * 1. Deterministic exact solver (math, percentages, sqrt, clock/date, greetings).
- * 2. Grounded vault RAG (synced RSS news + auto-learned Wikipedia/DuckDuckGo entries)
- *    synthesized by the local MediaPipe LLM (when installed) or OfflineSynthesizer.
- * 3. Unrestricted JARVIS offline reasoning when a local LLM is installed (never refuses
- *    general questions), while transparently disclosing offline status & offering Queue
- *    for Next Sync on live/realtime questions to prevent fabricating breaking facts.
+ * 2. Deep Multi-Turn Local LLM Reasoning (MediaPipe GenAI) with full conversation memory
+ *    and strict anti-disguise grounding — only injects high-precision vault references
+ *    and instructs JARVIS to ignore tangential notes and answer the true depth & scope.
+ * 3. Honest OfflineSynthesizer fallback when no local LLM is installed yet.
  */
 class OnDeviceLlmEngine(private val context: Context) {
 
@@ -34,9 +36,10 @@ class OnDeviceLlmEngine(private val context: Context) {
         lastSyncTimestamp: Long,
         activeModelPath: String?,
         activeModelName: String?,
-        maxTokens: Int = 512,
+        maxTokens: Int = 1024,
         isOnline: Boolean = false,
-        justLearnedOnline: Boolean = false
+        justLearnedOnline: Boolean = false,
+        recentHistory: List<ChatMessage> = emptyList()
     ): SynthesisResponse {
         // Tier 1: Exact local deterministic solver (math, time/date, greetings) — 0 hallucination
         LocalDeterministicSolver.trySolve(userQuery)?.let { quick ->
@@ -52,10 +55,18 @@ class OnDeviceLlmEngine(private val context: Context) {
         val modelFile = activeModelPath?.let { File(it) }
         val hasUsableModel = modelFile != null && modelFile.exists() && modelFile.canRead()
         val looksLikeRealtime = isRealtimeOrBreakingQuery(userQuery)
+        val hasHighPrecisionVaultHits = totalCachedArticles > 0 &&
+            retrieval.hasStrongMatch &&
+            retrieval.scoredArticles.isNotEmpty()
 
-        // Tier 2: Grounded local vault matches (RSS news + auto-learned Wikipedia/DuckDuckGo knowledge)
-        if (totalCachedArticles > 0 && retrieval.hasStrongMatch && retrieval.scoredArticles.isNotEmpty()) {
-            val topArticles = retrieval.scoredArticles.map { it.article }.take(4)
+        // Tier 2: When a local LLM is active, ALWAYS let JARVIS reason deeply with conversation context!
+        if (hasUsableModel) {
+            val topArticles = if (hasHighPrecisionVaultHits) {
+                retrieval.scoredArticles.map { it.article }.take(3)
+            } else {
+                emptyList()
+            }
+
             val citations = topArticles.mapIndexed { idx, article ->
                 Citation(
                     index = idx + 1,
@@ -67,25 +78,57 @@ class OnDeviceLlmEngine(private val context: Context) {
                 )
             }
 
-            if (hasUsableModel) {
-                val prompt = buildGroundedKnowledgePrompt(userQuery, topArticles)
-                val generated = runInferenceSafe(modelFile!!.absolutePath, prompt, maxTokens)
-                if (!generated.isNullOrBlank()) {
-                    val tag = if (justLearnedOnline) {
-                        "JARVIS · ${activeModelName ?: "Local LLM"} · Learned & Saved Offline"
-                    } else {
-                        "JARVIS · ${activeModelName ?: "Local LLM"} · Grounded"
-                    }
-                    return SynthesisResponse(
-                        answer = generated,
-                        citations = citations,
-                        engineUsed = tag,
-                        canQueue = false,
-                        spokenSummary = cleanForSpeech(generated)
-                    )
-                }
+            val prompt = if (topArticles.isNotEmpty()) {
+                buildGroundedDeepPrompt(
+                    userQuery = userQuery,
+                    articles = topArticles,
+                    intent = retrieval.intent,
+                    recentHistory = recentHistory
+                )
+            } else {
+                buildUnrestrictedDeepPrompt(
+                    userQuery = userQuery,
+                    isOfflineRealtime = !isOnline && looksLikeRealtime,
+                    recentHistory = recentHistory
+                )
             }
 
+            val generated = runInferenceSafe(modelFile!!.absolutePath, prompt, maxTokens)
+            if (!generated.isNullOrBlank()) {
+                val showOfflineNote = !isOnline && looksLikeRealtime && topArticles.isEmpty()
+                val finalAnswer = if (showOfflineNote) {
+                    "$generated\n\nNote: You are currently offline, so I cannot verify live updates right now. Tap Queue for Next Sync below if you want me to fetch verified live coverage automatically when reconnected."
+                } else {
+                    generated
+                }
+
+                // Only attach Citation Cards if sources genuinely matched AND weren't ignored
+                val finalCitations = if (topArticles.isNotEmpty() &&
+                    (retrieval.intent == QueryIntent.NEWS_BRIEFING || generated.contains("[1]") || topArticles.any { LocalRagSearchEngine.isEncyclopediaSource(it.sourceName) })
+                ) {
+                    citations
+                } else {
+                    emptyList()
+                }
+
+                val label = when {
+                    justLearnedOnline && finalCitations.isNotEmpty() -> "JARVIS · ${activeModelName ?: "Local LLM"} · Learned & Grounded"
+                    finalCitations.isNotEmpty() -> "JARVIS · ${activeModelName ?: "Local LLM"} · Grounded"
+                    else -> "JARVIS · ${activeModelName ?: "Local LLM"} · Deep Reasoning"
+                }
+
+                return SynthesisResponse(
+                    answer = finalAnswer,
+                    citations = finalCitations,
+                    engineUsed = label,
+                    canQueue = showOfflineNote,
+                    spokenSummary = cleanForSpeech(generated)
+                )
+            }
+        }
+
+        // Tier 3: No local LLM downloaded yet -> ONLY return vault synthesis if strictly relevant!
+        if (hasHighPrecisionVaultHits) {
             val synthesized = OfflineSynthesizer.synthesize(
                 userQuery = userQuery,
                 retrieval = retrieval,
@@ -99,48 +142,12 @@ class OnDeviceLlmEngine(private val context: Context) {
             }
         }
 
-        // Tier 3: Unrestricted JARVIS reasoning whenever a local LLM is installed!
-        // Never refuses questions; for realtime/live queries while offline, clearly notes offline state + offers Queue.
-        if (hasUsableModel) {
-            val prompt = buildUnrestrictedJarvisPrompt(userQuery, isOfflineRealtime = !isOnline && looksLikeRealtime)
-            val generated = runInferenceSafe(modelFile!!.absolutePath, prompt, maxTokens)
-            if (!generated.isNullOrBlank()) {
-                val finalAnswer = if (!isOnline && looksLikeRealtime) {
-                    "$generated\n\nNote: You are currently offline, so I cannot verify live updates right now. Tap Queue for Next Sync below if you want me to fetch fresh online data automatically when reconnected."
-                } else {
-                    generated
-                }
-                return SynthesisResponse(
-                    answer = finalAnswer,
-                    citations = emptyList(),
-                    engineUsed = "JARVIS · ${activeModelName ?: "Local LLM"} (Offline Thinking)",
-                    canQueue = !isOnline && looksLikeRealtime,
-                    spokenSummary = cleanForSpeech(generated)
-                )
-            }
-        }
-
-        // Tier 4: No downloaded LLM yet and no vault match
-        if (looksLikeRealtime) {
-            return OfflineSynthesizer.synthesize(
-                userQuery = userQuery,
-                retrieval = retrieval,
-                totalCachedArticles = totalCachedArticles,
-                lastSyncTimestamp = lastSyncTimestamp
-            )
-        }
-
-        val guide = if (isOnline) {
-            "I couldn't find an instant encyclopedia article for \"$userQuery\" right now. Download a local model (Qwen 2.5 0.5B or 1.5B) in the Models tab so JARVIS can reason independently about any topic offline—or tap Queue for Next Sync to retry."
-        } else {
-            "You're offline and no local LLM is installed yet. I can already solve math (like 1 + 1), tell time, and recall anything you previously searched or synced—and if you download Qwen 2.5 in the Models tab, I can think through and answer any general question completely offline!\n\nYou can also tap Queue for Next Sync below and I'll look up \"$userQuery\" automatically when you reconnect."
-        }
-        return SynthesisResponse(
-            answer = guide,
-            citations = emptyList(),
-            engineUsed = "JARVIS Lite · Offline",
-            canQueue = true,
-            spokenSummary = "To let me answer any open-ended question offline, download Qwen 2.5 in the Models tab, or tap Queue for Next Sync."
+        // Tier 4: Honest, non-disguised fallback when no local LLM is installed & no strong match exists
+        return OfflineSynthesizer.synthesize(
+            userQuery = userQuery,
+            retrieval = retrieval,
+            totalCachedArticles = totalCachedArticles,
+            lastSyncTimestamp = lastSyncTimestamp
         )
     }
 
@@ -169,7 +176,7 @@ class OnDeviceLlmEngine(private val context: Context) {
 
         val options = LlmInference.LlmInferenceOptions.builder()
             .setModelPath(modelPath)
-            .setMaxTokens(maxTokens.coerceIn(256, 1024))
+            .setMaxTokens(maxTokens.coerceIn(512, 1536))
             .build()
 
         val created = LlmInference.createFromOptions(context.applicationContext, options)
@@ -186,43 +193,82 @@ class OnDeviceLlmEngine(private val context: Context) {
         }
     }
 
-    internal fun buildGroundedKnowledgePrompt(userQuery: String, articles: List<com.turnedoff.app.data.Article>): String {
+    internal fun buildGroundedDeepPrompt(
+        userQuery: String,
+        articles: List<Article>,
+        intent: QueryIntent,
+        recentHistory: List<ChatMessage>
+    ): String {
+        val historyBlock = formatHistoryBlock(recentHistory)
         val contextBlock = buildString {
             articles.forEachIndexed { idx, article ->
                 val date = OfflineSynthesizer.formatShortDate(article.publishedAt)
-                val body = article.content.ifBlank { article.summary }.take(650)
+                val body = article.content.ifBlank { article.summary }.take(600)
                 appendLine("[${idx + 1}] ${article.title} (${article.sourceName}, $date)")
                 appendLine(body)
                 appendLine()
             }
         }
-        return """
-            You are JARVIS, a smart, friendly, concise offline-first AI companion inside turnedoff.
-            Use the verified local knowledge entries below together with clear reasoning to answer the user's question accurately.
-            Cite retrieved facts inline as [1], [2], etc. Never fabricate facts that contradict or aren't supported by the sources for recent events.
 
-            Verified Local Knowledge:
-            $contextBlock
-            User Question: $userQuery
+        val groundingGuidance = if (intent == QueryIntent.NEWS_BRIEFING) {
+            "Synthesize a clear, direct briefing from the relevant notes below and cite inline as [1], [2]. Do not invent facts outside the sources."
+        } else {
+            "First understand the true depth, nuance, and full scope of the user's question. Use a reference note below ONLY if it directly and accurately answers the question (citing [1], [2]); if any note is tangential or irrelevant, completely ignore it and answer thoroughly using your own reasoning."
+        }
 
-            JARVIS:
-        """.trimIndent()
+        return buildString {
+            appendLine("You are JARVIS, a deeply insightful, warm, accurate AI companion running locally on the user's Android phone.")
+            appendLine(groundingGuidance)
+            appendLine("Never disguise loosely related keyword matches as an answer.")
+            if (historyBlock.isNotBlank()) {
+                appendLine()
+                appendLine("Recent Conversation:")
+                appendLine(historyBlock)
+            }
+            appendLine()
+            appendLine("Optional Verified Reference Notes:")
+            appendLine(contextBlock)
+            appendLine("User: $userQuery")
+            appendLine()
+            append("JARVIS:")
+        }
     }
 
-    internal fun buildUnrestrictedJarvisPrompt(userQuery: String, isOfflineRealtime: Boolean): String {
+    internal fun buildUnrestrictedDeepPrompt(
+        userQuery: String,
+        isOfflineRealtime: Boolean,
+        recentHistory: List<ChatMessage>
+    ): String {
+        val historyBlock = formatHistoryBlock(recentHistory)
         val realtimeRule = if (isOfflineRealtime) {
-            "The user is currently OFFLINE and this question may depend on live or breaking information. Give helpful background reasoning without inventing live numbers, scores, weather, or breaking events."
+            "The user is currently OFFLINE and this question may involve live or breaking information. Share thoughtful context and reasoning without fabricating live scores, weather, prices, or current events."
         } else {
-            "Answer thoughtfully, clearly, and concisely using your reasoning and general knowledge. Never invent fake citations or pretend to know live breaking data."
+            "Understand the full depth, context, and intent behind the user's question. Provide a thoughtful, well-structured, direct answer that explains the 'why' and 'how' clearly—not a shallow keyword response."
         }
-        return """
-            You are JARVIS, a smart, helpful, warm AI friend running 100% locally on the user's Android phone.
-            $realtimeRule
+        return buildString {
+            appendLine("You are JARVIS, a smart, empathetic, accurate AI friend running 100% locally on the user's Android phone.")
+            appendLine(realtimeRule)
+            appendLine("Never fabricate citations or pretend to know facts you are unsure about.")
+            if (historyBlock.isNotBlank()) {
+                appendLine()
+                appendLine("Recent Conversation:")
+                appendLine(historyBlock)
+            }
+            appendLine()
+            appendLine("User: $userQuery")
+            appendLine()
+            append("JARVIS:")
+        }
+    }
 
-            User: $userQuery
-
-            JARVIS:
-        """.trimIndent()
+    internal fun formatHistoryBlock(recentHistory: List<ChatMessage>): String {
+        if (recentHistory.isEmpty()) return ""
+        return recentHistory
+            .takeLast(6)
+            .joinToString("\n") { msg ->
+                val speaker = if (msg.role == MessageRole.USER) "User" else "JARVIS"
+                "$speaker: ${msg.content.replace("\n", " ").take(260)}"
+            }
     }
 
     companion object {

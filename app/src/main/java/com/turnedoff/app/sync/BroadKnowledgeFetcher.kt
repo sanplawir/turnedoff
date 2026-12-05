@@ -1,6 +1,7 @@
 package com.turnedoff.app.sync
 
 import com.turnedoff.app.ai.LocalRagSearchEngine
+import com.turnedoff.app.ai.QueryIntent
 import com.turnedoff.app.data.Article
 import com.turnedoff.app.data.FeedCategory
 import com.turnedoff.app.security.UrlSecurityValidator
@@ -18,8 +19,9 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Fetches broad HTTPS-only knowledge from Wikipedia, DuckDuckGo Instant Answers,
- * and Google News RSS when online, returning normalized Article records that are
- * automatically saved into the local SQLite FTS5 vault for permanent offline recall.
+ * and (strictly for news intent) Google News RSS when online.
+ * Validates every returned item for strict relevance before saving to the offline vault
+ * so off-topic keyword-adjacent articles never pollute answers.
  */
 class BroadKnowledgeFetcher {
 
@@ -32,55 +34,81 @@ class BroadKnowledgeFetcher {
             .build()
     }
 
-    suspend fun fetchBroadKnowledge(query: String, includeNews: Boolean = true): List<Article> =
-        withContext(Dispatchers.IO) {
-            val cleaned = query.trim()
-            if (cleaned.length < 2) return@withContext emptyList()
-            val now = System.currentTimeMillis()
-            val detectedCategory = LocalRagSearchEngine.detectCategory(cleaned) ?: FeedCategory.CUSTOM
+    suspend fun fetchBroadKnowledge(
+        query: String,
+        intent: QueryIntent = LocalRagSearchEngine.classifyIntent(query),
+        includeNews: Boolean = (intent == QueryIntent.NEWS_BRIEFING)
+    ): List<Article> = withContext(Dispatchers.IO) {
+        val cleaned = query.trim()
+        if (cleaned.length < 2) return@withContext emptyList()
+        val now = System.currentTimeMillis()
+        val detectedCategory = LocalRagSearchEngine.detectCategory(cleaned) ?: FeedCategory.CUSTOM
+        val queryTerms = LocalRagSearchEngine.extractSearchTerms(cleaned)
+        if (queryTerms.isEmpty() && !includeNews) return@withContext emptyList()
 
-            coroutineScope {
-                val wikiJob = async { fetchWikipediaArticles(cleaned, detectedCategory, now) }
-                val ddgJob = async { fetchDuckDuckGoInstant(cleaned, detectedCategory, now) }
-                val newsJob = async {
-                    if (includeNews) fetchGoogleNewsSearch(cleaned, detectedCategory, now)
-                    else emptyList()
-                }
-
-                val combined = mutableListOf<Article>()
-                combined.addAll(ddgJob.await())
-                combined.addAll(wikiJob.await())
-                combined.addAll(newsJob.await())
-                combined.distinctBy { it.contentHash }.take(6)
+        coroutineScope {
+            val wikiJob = async { fetchWikipediaArticles(cleaned, queryTerms, detectedCategory, now) }
+            val ddgJob = async { fetchDuckDuckGoInstant(cleaned, queryTerms, detectedCategory, now) }
+            val newsJob = async {
+                // Only query Google News RSS when the user actually has news/current-events intent!
+                if (includeNews) fetchGoogleNewsSearch(cleaned, queryTerms, detectedCategory, now)
+                else emptyList()
             }
-        }
 
-    private fun fetchWikipediaArticles(query: String, category: FeedCategory, now: Long): List<Article> {
-        val searchTerms = LocalRagSearchEngine.extractSearchTerms(query).joinToString(" ").ifBlank { query }
+            val combined = mutableListOf<Article>()
+            combined.addAll(ddgJob.await())
+            combined.addAll(wikiJob.await())
+            combined.addAll(newsJob.await())
+            combined.distinctBy { it.contentHash }.take(5)
+        }
+    }
+
+    private fun fetchWikipediaArticles(
+        query: String,
+        queryTerms: List<String>,
+        category: FeedCategory,
+        now: Long
+    ): List<Article> {
+        val searchTerms = queryTerms.joinToString(" ").ifBlank { query }
         val encoded = URLEncoder.encode(searchTerms, "UTF-8")
-        val searchUrl = "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&format=json&utf8=1&srlimit=2"
+        val searchUrl = "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&format=json&utf8=1&srlimit=3"
         val searchJson = downloadHttpsCapped(searchUrl) ?: return emptyList()
         val titles = parseWikipediaSearchTitles(searchJson)
         if (titles.isEmpty()) return emptyList()
 
         val articles = mutableListOf<Article>()
-        for (title in titles.take(2)) {
+        for (title in titles.take(3)) {
             val encodedTitle = URLEncoder.encode(title.replace(' ', '_'), "UTF-8")
             val summaryUrl = "https://en.wikipedia.org/api/rest_v1/page/summary/$encodedTitle"
             val summaryJson = downloadHttpsCapped(summaryUrl) ?: continue
-            parseWikipediaSummary(summaryJson, category, now)?.let { articles.add(it) }
+            val parsed = parseWikipediaSummary(summaryJson, category, now) ?: continue
+            if (isRelevantToTerms(parsed, queryTerms)) {
+                articles.add(parsed)
+                if (articles.size >= 2) break
+            }
         }
         return articles
     }
 
-    private fun fetchDuckDuckGoInstant(query: String, category: FeedCategory, now: Long): List<Article> {
+    private fun fetchDuckDuckGoInstant(
+        query: String,
+        queryTerms: List<String>,
+        category: FeedCategory,
+        now: Long
+    ): List<Article> {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val url = "https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1"
         val json = downloadHttpsCapped(url) ?: return emptyList()
-        return parseDuckDuckGoJson(json, query, category, now)?.let { listOf(it) } ?: emptyList()
+        val parsed = parseDuckDuckGoJson(json, query, category, now) ?: return emptyList()
+        return if (isRelevantToTerms(parsed, queryTerms)) listOf(parsed) else emptyList()
     }
 
-    private fun fetchGoogleNewsSearch(query: String, category: FeedCategory, now: Long): List<Article> {
+    private fun fetchGoogleNewsSearch(
+        query: String,
+        queryTerms: List<String>,
+        category: FeedCategory,
+        now: Long
+    ): List<Article> {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val url = "https://news.google.com/rss/search?q=$encoded&hl=en-US&gl=US&ceid=US:en"
         val xml = downloadHttpsCapped(url) ?: return emptyList()
@@ -91,7 +119,8 @@ class BroadKnowledgeFetcher {
                 sourceName = "News Search",
                 category = category,
                 nowMillis = now
-            ).take(3)
+            ).filter { queryTerms.isEmpty() || isRelevantToTerms(it, queryTerms) }
+                .take(3)
         }.getOrDefault(emptyList())
     }
 
@@ -132,6 +161,23 @@ class BroadKnowledgeFetcher {
     companion object {
         private const val MAX_RESPONSE_BYTES = 512 * 1024
 
+        fun isRelevantToTerms(article: Article, queryTerms: List<String>): Boolean {
+            if (queryTerms.isEmpty()) return true
+            val titleLower = article.title.lowercase(Locale.US)
+            val fullLower = "$titleLower ${article.summary} ${article.content}".lowercase(Locale.US)
+
+            if (queryTerms.size == 1) {
+                val r = Regex("\\b${Regex.escape(queryTerms.first())}\\w*")
+                return r.containsMatchIn(titleLower) || r.findAll(fullLower).count() >= 2
+            }
+
+            val hits = queryTerms.count { term ->
+                Regex("\\b${Regex.escape(term)}\\w*").containsMatchIn(fullLower)
+            }
+            val coverage = hits.toDouble() / queryTerms.size
+            return hits >= 2 && coverage >= 0.60
+        }
+
         fun parseWikipediaSearchTitles(jsonText: String): List<String> {
             return runCatching {
                 val root = JSONObject(jsonText)
@@ -149,6 +195,9 @@ class BroadKnowledgeFetcher {
         fun parseWikipediaSummary(jsonText: String, category: FeedCategory, nowMillis: Long): Article? {
             return runCatching {
                 val obj = JSONObject(jsonText)
+                val type = obj.optString("type", "")
+                if (type.equals("disambiguation", ignoreCase = true)) return@runCatching null
+
                 val title = obj.optString("title", "").trim()
                 val extract = obj.optString("extract", "").trim()
                 val description = obj.optString("description", "").trim()

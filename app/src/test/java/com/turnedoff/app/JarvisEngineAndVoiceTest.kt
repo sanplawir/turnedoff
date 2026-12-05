@@ -108,5 +108,18 @@ class JarvisEngineAndVoiceTest {
 
         assertTrue(OnDeviceLlmEngine.isRealtimeOrBreakingQuery("What is the weather today?"))
         assertFalse(OnDeviceLlmEngine.isRealtimeOrBreakingQuery("Explain how DNA replication works"))
+
+        // Off-topic Wikipedia candidates must fail strict relevance check
+        val offTopic = BroadKnowledgeFetcher.parseWikipediaSummary(
+            """{"title":"Traffic light","extract":"A traffic light is a signaling device positioned at road intersections to control flows of traffic."}""",
+            FeedCategory.WORLD,
+            1700000000000L
+        )!!
+        assertFalse(
+            BroadKnowledgeFetcher.isRelevantToTerms(
+                offTopic,
+                listOf("gravity", "bend", "light")
+            )
+        )
     }
 }

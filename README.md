@@ -35,7 +35,7 @@
 
 ## Optimization & Size Breakdown
 
-The signed release APK (`turnedoff-arm64.apk`) is optimized to **11.6 MB** (`12,194,160` bytes) with zero bloat:
+The signed release APK (`turnedoff-arm64.apk`) is optimized to **11.6 MB** (`12,200,209` bytes) with zero bloat:
 - R8 code minification + resource shrinking + resource optimization enabled.
 - Single `classes.dex` (`1.19 MB`) using native `SQLiteOpenHelper` + FTS5 and custom vector Compose icons (no heavy ORM or icon-pack bloat).
 - Single `arm64-v8a` ABI filter with compressed JNI packaging (`libllm_inference_engine_jni.so` compressed to `10.0 MB`).
@@ -43,7 +43,7 @@ The signed release APK (`turnedoff-arm64.apk`) is optimized to **11.6 MB** (`12,
 ## Release Verification (v1.1.0)
 
 - **File:** `turnedoff-arm64.apk`
-- **SHA-256:** `b7ac8d83f469d44f2e44774aace186570402e3a83efbe247390bab41a2d9e322`
+- **SHA-256:** `fe62f68082fc5397ba349a262b683eb627ca32dc63b6a9135e8b378d89433562`
 - **Signing:** 4096-bit RSA, APK Signature Scheme v2 + v3
 
 ## Security & Privacy

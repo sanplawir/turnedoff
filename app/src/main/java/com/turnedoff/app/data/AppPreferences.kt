@@ -22,7 +22,7 @@ class AppPreferences(context: Context) {
         lastSyncTimestamp = prefs.getLong(KEY_LAST_SYNC, 0L),
         activeModelPath = prefs.getString(KEY_ACTIVE_MODEL_PATH, null),
         activeModelName = prefs.getString(KEY_ACTIVE_MODEL_NAME, null),
-        maxTokens = prefs.getInt(KEY_MAX_TOKENS, 512),
+        maxTokens = prefs.getInt(KEY_MAX_TOKENS, 1024),
         jarvisBackgroundEnabled = prefs.getBoolean(KEY_JARVIS_BG_ENABLED, false),
         jarvisAutoSpeak = prefs.getBoolean(KEY_JARVIS_AUTO_SPEAK, true)
     )
