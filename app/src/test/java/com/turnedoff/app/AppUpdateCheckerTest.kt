@@ -1,6 +1,8 @@
 package com.turnedoff.app
 
+import com.turnedoff.app.update.AppSelfUpdater
 import com.turnedoff.app.update.AppUpdateChecker
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -70,5 +72,21 @@ class AppUpdateCheckerTest {
         assertTrue(AppUpdateChecker.shouldShowDialogForVersion(2, lastDismissedVersionCode = 0, forceManual = false))
         assertFalse(AppUpdateChecker.shouldShowDialogForVersion(2, lastDismissedVersionCode = 2, forceManual = false))
         assertTrue(AppUpdateChecker.shouldShowDialogForVersion(2, lastDismissedVersionCode = 2, forceManual = true))
+    }
+
+    @Test
+    fun verifiesSelfUpdaterSha256AndRejectsTamperedFiles() {
+        val tempFile = File(System.getProperty("java.io.tmpdir"), "turnedoff_sha_test_${System.nanoTime()}.apk")
+        try {
+            tempFile.writeText("turnedoff-v1.3.0-verified-payload")
+            val expected = AppSelfUpdater.computeFileSha256(tempFile)
+            assertEquals(64, expected.length)
+            assertTrue(AppSelfUpdater.verifySha256(tempFile, expected))
+            assertTrue(AppSelfUpdater.verifySha256(tempFile, expected.uppercase()))
+            assertFalse(AppSelfUpdater.verifySha256(tempFile, "0".repeat(64)))
+            assertFalse(AppSelfUpdater.verifySha256(tempFile, "too-short"))
+        } finally {
+            tempFile.delete()
+        }
     }
 }

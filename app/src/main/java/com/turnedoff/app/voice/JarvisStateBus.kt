@@ -18,6 +18,8 @@ data class JarvisVoiceState(
     val mode: JarvisMode = JarvisMode.IDLE,
     val liveSubtitle: String = "",
     val lastTranscript: String = "",
+    val micLevel: Float = 0f,
+    val engineStatus: String = "Offline Engine Idle",
     val isOverlayShowing: Boolean = false,
     val statusNote: String? = null
 )

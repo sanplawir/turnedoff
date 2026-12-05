@@ -19,6 +19,7 @@ class JarvisRobotOrbView(context: Context) : View(context) {
 
     private var mode: JarvisMode = JarvisMode.COMMAND_LISTENING
     private var phase: Float = 0f
+    private var liveMicLevel: Float = 0f
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#0B1020")
@@ -59,6 +60,10 @@ class JarvisRobotOrbView(context: Context) : View(context) {
     fun setMode(newMode: JarvisMode) {
         mode = newMode
         invalidate()
+    }
+
+    fun setMicLevel(level: Float) {
+        liveMicLevel = level.coerceIn(0f, 1f)
     }
 
     override fun onAttachedToWindow() {
@@ -136,7 +141,10 @@ class JarvisRobotOrbView(context: Context) : View(context) {
         for (i in 0 until barCount) {
             val amp = when (mode) {
                 JarvisMode.SPEAKING -> 0.35f + 0.65f * abs(sin(phase * 2.5 + i * 1.1)).toFloat()
-                JarvisMode.COMMAND_LISTENING -> 0.28f + 0.42f * abs(sin(phase * 1.5 + i * 0.9)).toFloat()
+                JarvisMode.COMMAND_LISTENING -> {
+                    val base = 0.22f + liveMicLevel * 0.78f
+                    (base * (0.65f + 0.35f * abs(sin(phase * 2.0 + i * 0.9)).toFloat())).coerceIn(0.2f, 1f)
+                }
                 JarvisMode.THINKING -> 0.25f + 0.35f * abs(sin(phase * 2.0 + i * 0.7)).toFloat()
                 else -> 0.2f
             }

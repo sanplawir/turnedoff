@@ -137,7 +137,7 @@ fun FeedsScreen(
                         shape = RoundedCornerShape(12.dp),
                         border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Border)
                     ) {
-                        Text("+ Add RSS", color = TurnedOffColors.TextPrimary)
+                        Text("+ Add URL / RSS", color = TurnedOffColors.TextPrimary)
                     }
                 }
             }
@@ -417,7 +417,7 @@ private fun AddCustomFeedDialog(
     onAdd: (name: String, url: String, category: FeedCategory, onError: (String) -> Unit) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("https://") }
+    var url by remember { mutableStateOf("") }
     var selectedCat by remember { mutableStateOf(FeedCategory.CUSTOM) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var submitting by remember { mutableStateOf(false) }
@@ -427,20 +427,26 @@ private fun AddCustomFeedDialog(
         containerColor = TurnedOffColors.Surface,
         titleContentColor = TurnedOffColors.TextPrimary,
         textContentColor = TurnedOffColors.TextSecondary,
-        title = { Text("Add HTTPS RSS / Atom Feed") },
+        title = { Text("Add RSS Feed or Webpage") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Feed Name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                Text(
+                    text = "Paste an HTTPS RSS/Atom feed or any webpage URL. turnedoff auto-discovers RSS feeds or saves the webpage straight into your Offline Knowledge Vault.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TurnedOffColors.TextSecondary
                 )
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it; errorText = null },
-                    label = { Text("HTTPS Feed URL") },
+                    label = { Text("HTTPS Feed or Webpage URL") },
+                    placeholder = { Text("https://example.com/rss or article link", color = TurnedOffColors.TextMuted) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Name (Optional — auto-detected)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -467,7 +473,7 @@ private fun AddCustomFeedDialog(
         },
         confirmButton = {
             Button(
-                enabled = !submitting && name.isNotBlank() && url.startsWith("https://"),
+                enabled = !submitting && url.trim().isNotBlank(),
                 onClick = {
                     submitting = true
                     errorText = null
@@ -481,7 +487,7 @@ private fun AddCustomFeedDialog(
                     contentColor = TurnedOffColors.Canvas
                 )
             ) {
-                Text(if (submitting) "Validating..." else "Add Feed")
+                Text(if (submitting) "Saving..." else "Add to Vault")
             }
         },
         dismissButton = {

@@ -82,6 +82,7 @@ data class AppSettings(
     val lastSyncTimestamp: Long = 0L,
     val activeModelPath: String? = null,
     val activeModelName: String? = null,
+    val userChoseInstantRag: Boolean = false,
     val maxTokens: Int = 1024,
     val jarvisBackgroundEnabled: Boolean = false,
     val jarvisAutoSpeak: Boolean = true
@@ -101,7 +102,10 @@ data class InstalledModel(
     val name: String,
     val filePath: String,
     val sizeBytes: Long,
-    val addedAt: Long
+    val addedAt: Long,
+    val isManaged: Boolean = true,
+    val sourceLabel: String = "App Storage",
+    val contentUri: String? = null
 )
 
 data class ModelCatalogItem(

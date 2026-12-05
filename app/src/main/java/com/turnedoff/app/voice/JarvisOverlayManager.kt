@@ -19,12 +19,13 @@ import android.widget.TextView
 import kotlin.math.abs
 
 /**
- * Manages the system-wide floating JARVIS robot circle + live speaking subtitle popup.
+ * Manages the system-wide floating JARVIS robot circle + live speaking/dictation subtitle popup.
  * Strictly checks Settings.canDrawOverlays() before attaching to WindowManager.
  */
 class JarvisOverlayManager(
     private val context: Context,
     private val onOrbTap: () -> Unit,
+    private val onDoneTap: () -> Unit,
     private val onDismissTap: () -> Unit,
     private val onOpenAppTap: () -> Unit
 ) {
@@ -35,6 +36,7 @@ class JarvisOverlayManager(
     private var orbView: JarvisRobotOrbView? = null
     private var subtitleCard: LinearLayout? = null
     private var statusTitleView: TextView? = null
+    private var actionBtnView: TextView? = null
     private var subtitleTextView: TextView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var isAttached = false
@@ -62,6 +64,12 @@ class JarvisOverlayManager(
         }
     }
 
+    fun updateMicLevel(level: Float) {
+        mainHandler.post {
+            orbView?.setMicLevel(level)
+        }
+    }
+
     fun hide() {
         mainHandler.post {
             if (isAttached && rootLayout != null) {
@@ -72,6 +80,7 @@ class JarvisOverlayManager(
             orbView = null
             subtitleCard = null
             statusTitleView = null
+            actionBtnView = null
             subtitleTextView = null
             layoutParams = null
             JarvisStateBus.update { it.copy(isOverlayShowing = false) }
@@ -84,7 +93,7 @@ class JarvisOverlayManager(
             JarvisMode.COMMAND_LISTENING -> "JARVIS · LISTENING"
             JarvisMode.THINKING -> "JARVIS · THINKING"
             JarvisMode.SPEAKING -> "JARVIS · SPEAKING"
-            JarvisMode.WAKE_LISTENING -> "JARVIS · STANDBY"
+            JarvisMode.WAKE_LISTENING -> "JARVIS · READY"
             JarvisMode.IDLE -> "JARVIS"
         }
         statusTitleView?.text = badgeText
@@ -95,8 +104,10 @@ class JarvisOverlayManager(
                 else -> Color.parseColor("#22D3EE")
             }
         )
+        actionBtnView?.text = if (mode == JarvisMode.COMMAND_LISTENING) "Send" else "Ask"
+        actionBtnView?.visibility = if (mode == JarvisMode.THINKING) View.GONE else View.VISIBLE
         subtitleTextView?.text = subtitle.ifBlank { "Tap robot to speak..." }
-        subtitleCard?.visibility = if (subtitle.isNotBlank() || mode != JarvisMode.IDLE) View.VISIBLE else View.GONE
+        subtitleCard?.visibility = View.VISIBLE
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -110,23 +121,21 @@ class JarvisOverlayManager(
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
 
-        // Top row: Circular JARVIS Robot Orb (draggable + tap to listen)
         val orb = JarvisRobotOrbView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(74), dp(74))
+            layoutParams = LinearLayout.LayoutParams(dp(76), dp(76))
         }
 
-        // Subtitle card popping up underneath the robot orb
         val cardBg = GradientDrawable().apply {
-            setColor(Color.parseColor("#EC0B1020"))
+            setColor(Color.parseColor("#F20B1020"))
             cornerRadius = dp(16).toFloat()
-            setStroke(dp(1), Color.parseColor("#6622D3EE"))
+            setStroke(dp(1), Color.parseColor("#7722D3EE"))
         }
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            layoutParams = LinearLayout.LayoutParams(dp(248), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            setPadding(dp(12), dp(9), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(dp(268), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(6)
             }
         }
@@ -144,6 +153,17 @@ class JarvisOverlayManager(
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
+        val actionBtn = TextView(context).apply {
+            text = "Ask"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#34D399"))
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            setOnClickListener {
+                if (text == "Send") onDoneTap() else onOrbTap()
+            }
+        }
+
         val openBtn = TextView(context).apply {
             text = "Open"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
@@ -155,7 +175,7 @@ class JarvisOverlayManager(
 
         val closeBtn = TextView(context).apply {
             text = "✕"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#FB7185"))
             setPadding(dp(6), dp(2), dp(2), dp(2))
@@ -163,6 +183,7 @@ class JarvisOverlayManager(
         }
 
         headerRow.addView(statusLabel)
+        headerRow.addView(actionBtn)
         headerRow.addView(openBtn)
         headerRow.addView(closeBtn)
 
@@ -170,12 +191,12 @@ class JarvisOverlayManager(
             text = "JARVIS online. How can I help?"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(Color.parseColor("#F1F5F9"))
-            maxLines = 4
+            maxLines = 6
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(4)
+                topMargin = dp(5)
             }
         }
 
@@ -197,7 +218,6 @@ class JarvisOverlayManager(
             y = dp(76)
         }
 
-        // Draggable orb + tap detection
         var startX = 0
         var startY = 0
         var touchStartX = 0f
@@ -241,6 +261,7 @@ class JarvisOverlayManager(
             orbView = orb
             subtitleCard = card
             statusTitleView = statusLabel
+            actionBtnView = actionBtn
             subtitleTextView = subtitleView
             layoutParams = params
             isAttached = true

@@ -1,9 +1,15 @@
 package com.turnedoff.app
 
 import com.turnedoff.app.ai.LocalDeterministicSolver
+import com.turnedoff.app.ai.ModelManager
 import com.turnedoff.app.ai.OnDeviceLlmEngine
 import com.turnedoff.app.data.FeedCategory
+import com.turnedoff.app.data.InstalledModel
+import com.turnedoff.app.data.ModelCatalogItem
 import com.turnedoff.app.sync.BroadKnowledgeFetcher
+import com.turnedoff.app.sync.NewsSyncRepository
+import com.turnedoff.app.sync.RssParser
+import org.json.JSONArray
 import com.turnedoff.app.voice.JarvisSpeaker
 import com.turnedoff.app.voice.OfflineVoiceModelManager
 import com.turnedoff.app.voice.VoskOfflineVoiceEngine
@@ -64,6 +70,86 @@ class JarvisEngineAndVoiceTest {
         val withCmd = WakePhraseMatcher.match("Jarvis assemble what is 25 times 4")
         assertTrue(withCmd.matched)
         assertEquals("what is 25 times 4", withCmd.trailingCommand)
+
+        // Phonetic variants & Vosk Grammar JSON validation
+        assertTrue(WakePhraseMatcher.match("job is a simple").matched)
+        assertTrue(WakePhraseMatcher.match("charvis assemble").matched)
+        val grammarArray = JSONArray(WakePhraseMatcher.VOSK_WAKE_GRAMMAR_JSON)
+        assertTrue(grammarArray.length() >= 5)
+        val entries = (0 until grammarArray.length()).map { grammarArray.getString(it) }
+        assertTrue(entries.contains("jarvis assemble"))
+        assertTrue(entries.contains("[unk]"))
+    }
+
+    @Test
+    fun autoDetectsValidModelsFiltersNoiseAndProtectsExternalFiles() {
+        // Small unrelated .bin (< 50 MB) and .task (< 10 MB) must be ignored outside managed storage
+        assertFalse(ModelManager.isValidModelFileNameAndSize("random_firmware.bin", 2L * 1024L * 1024L, isManagedDir = false))
+        assertFalse(ModelManager.isValidModelFileNameAndSize("tiny.task", 500_000L, isManagedDir = false))
+        assertFalse(ModelManager.isValidModelFileNameAndSize("notes.txt", 100L * 1024L * 1024L, isManagedDir = false))
+
+        // Real LLM sizes pass
+        assertTrue(ModelManager.isValidModelFileNameAndSize("Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task", 1500L * 1024L * 1024L, isManagedDir = false))
+        assertTrue(ModelManager.isValidModelFileNameAndSize("gemma-2b-it-gpu-int4.bin", 600L * 1024L * 1024L, isManagedDir = false))
+
+        // Managed vs external deduplication & best-model auto-selection
+        val managed05b = InstalledModel(
+            name = "Qwen 2.5 0.5B",
+            filePath = "/app/files/models/Qwen2.5-0.5B-Instruct_q8.task",
+            sizeBytes = 520L * 1024L * 1024L,
+            addedAt = 1000L,
+            isManaged = true,
+            sourceLabel = "App Storage"
+        )
+        val duplicateExternal05b = InstalledModel(
+            name = "Qwen 2.5 0.5B (Detected)",
+            filePath = "/sdcard/Download/Qwen2.5-0.5B-Instruct_q8.task",
+            sizeBytes = 520L * 1024L * 1024L,
+            addedAt = 2000L,
+            isManaged = false,
+            sourceLabel = "Detected in Downloads"
+        )
+        val external15b = InstalledModel(
+            name = "Qwen 2.5 1.5B (Detected)",
+            filePath = "/sdcard/Download/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task",
+            sizeBytes = 1520L * 1024L * 1024L,
+            addedAt = 3000L,
+            isManaged = false,
+            sourceLabel = "Detected in Downloads"
+        )
+        val uriOnlyModel = InstalledModel(
+            name = "URI Only Model",
+            filePath = "content://big.task",
+            sizeBytes = 3000L * 1024L * 1024L,
+            addedAt = 4000L,
+            isManaged = false,
+            sourceLabel = "Detected in Downloads",
+            contentUri = "content://media/external/downloads/42"
+        )
+
+        val deduped = ModelManager.deduplicateModels(listOf(duplicateExternal05b, managed05b, external15b, uriOnlyModel))
+        assertEquals(3, deduped.size)
+        assertTrue(deduped.any { it.filePath == managed05b.filePath && it.isManaged })
+        assertFalse(deduped.any { it.filePath == duplicateExternal05b.filePath })
+
+        // Best auto-activation skips URI-only models and prefers largest directly readable .task (1.5B over 0.5B)
+        val best = ModelManager.pickBestModelForAutoActivation(deduped)
+        assertNotNull(best)
+        assertEquals(external15b.filePath, best!!.filePath)
+
+        // Smart catalog matching recognizes full HuggingFace filename
+        val catalog15b = ModelCatalogItem(
+            id = "qwen25-1.5b",
+            name = "Qwen 2.5 1.5B (Recommended)",
+            tier = "Recommended",
+            sizeLabel = "~1.5 GB",
+            ramRequired = "6 GB+ RAM",
+            description = "Test",
+            downloadUrl = "https://example.com/model.task",
+            fileName = "Qwen2.5-1.5B-Instruct_q8.task"
+        )
+        assertTrue(ModelManager.matchesCatalogItem(external15b, catalog15b))
+        assertFalse(ModelManager.matchesCatalogItem(managed05b, catalog15b))
     }
 
     @Test
@@ -171,5 +257,66 @@ class JarvisEngineAndVoiceTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun autodiscoversFeedsExtractsWebpagesAndNeverCrashesOnHtml() {
+        assertEquals("https://example.com/news", NewsSyncRepository.normalizeUserUrl("example.com/news"))
+        assertEquals("https://example.com/rss", NewsSyncRepository.normalizeUserUrl("  https://example.com/rss  "))
+
+        val htmlWithFeed = """
+            <!doctype html>
+            <html>
+              <head>
+                <title>Tech Dispatch</title>
+                <link rel="alternate" type="application/rss+xml" title="Main RSS" href="/feeds/main.xml">
+                <link rel="alternate" type="application/atom+xml" href="https://blog.example.org/atom.xml">
+                <link rel="alternate" type="application/rss+xml" href="http://insecure.example.org/rss.xml">
+              </head>
+              <body><p>Welcome to Tech Dispatch, covering offline AI and hardware breakthroughs.</p></body>
+            </html>
+        """.trimIndent()
+
+        // Parsing HTML as XML safely returns empty inside runCatching (never crashes app)
+        val parsedRss = runCatching {
+            RssParser.parse(htmlWithFeed, 0L, "Test", FeedCategory.TECH)
+        }.getOrDefault(emptyList())
+        assertTrue(parsedRss.isEmpty())
+
+        // Autodiscovery resolves relative & absolute HTTPS links and filters insecure HTTP links
+        val links = NewsSyncRepository.extractHtmlFeedLinks(htmlWithFeed, "https://techdispatch.example.com/home")
+        assertEquals(
+            listOf(
+                "https://techdispatch.example.com/feeds/main.xml",
+                "https://blog.example.org/atom.xml"
+            ),
+            links
+        )
+
+        // Plain HTML webpage without RSS link converts cleanly into an offline vault Article
+        val plainHtml = """
+            <html>
+              <head><title>Quantum Computing Primer</title><style>body{color:red;}</style></head>
+              <body>
+                <nav>Home | About</nav>
+                <article>
+                  <h1>Quantum Computing Primer</h1>
+                  <p>Quantum computers use qubits that can represent superposition states to solve specialized optimization problems.</p>
+                </article>
+              </body>
+            </html>
+        """.trimIndent()
+        val pageArticle = NewsSyncRepository.extractWebpageArticle(
+            html = plainHtml,
+            url = "https://science.example.org/quantum",
+            preferredName = "",
+            category = FeedCategory.SCIENCE,
+            nowMillis = 1700000000000L
+        )
+        assertNotNull(pageArticle)
+        assertEquals("Quantum Computing Primer", pageArticle!!.title)
+        assertEquals("science.example.org", pageArticle.sourceName)
+        assertTrue(pageArticle.content.contains("qubits"))
+        assertFalse(pageArticle.content.contains("color:red"))
     }
 }

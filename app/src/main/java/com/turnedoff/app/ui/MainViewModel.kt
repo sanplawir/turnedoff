@@ -58,6 +58,11 @@ data class MainUiState(
     val statusBanner: String? = null,
     val availableUpdate: AppUpdateInfo? = null,
     val isCheckingUpdate: Boolean = false,
+    val isDownloadingUpdate: Boolean = false,
+    val updateDownloadProgress: Float = 0f,
+    val updateStatusText: String = "",
+    val downloadedUpdateApkPath: String? = null,
+    val isScanningModels: Boolean = false,
     val jarvisVoiceState: JarvisVoiceState = JarvisVoiceState(),
     val isOfflineVoicePackInstalled: Boolean = false,
     val offlineVoicePackBytes: Long = 0L,
@@ -77,6 +82,7 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
     private val broadKnowledgeFetcher = app.broadKnowledgeFetcher
     private val syncRepository = app.syncRepository
     private val updateChecker = app.updateChecker
+    private val selfUpdater = app.selfUpdater
 
     private val inAppVoice: JarvisInAppVoiceController by lazy {
         JarvisInAppVoiceController(app) { spokenQuestion ->
@@ -89,6 +95,9 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
 
     private var downloadJob: Job? = null
     private var voicePackJob: Job? = null
+    private var appUpdateJob: Job? = null
+    private var hasCheckedUpdateThisSession: Boolean = false
+    private var lastAutoDetectedPath: String? = null
 
     init {
         viewModelScope.launch {
@@ -122,14 +131,13 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
     }
 
     private fun maybeCheckForUpdateAutomatically() {
-        val now = System.currentTimeMillis()
-        val lastCheck = prefs.getLastUpdateCheckTimestamp()
-        if (now - lastCheck < UPDATE_CHECK_THROTTLE_MS) return
+        if (hasCheckedUpdateThisSession) return
+        hasCheckedUpdateThisSession = true
         checkForUpdates(manual = false)
     }
 
     fun checkForUpdates(manual: Boolean = true) {
-        if (_uiState.value.isCheckingUpdate) return
+        if (_uiState.value.isCheckingUpdate || _uiState.value.isDownloadingUpdate) return
         if (!_uiState.value.networkStatus.isOnline) {
             if (manual) showBanner("Connect to the internet to check for app updates.")
             return
@@ -151,13 +159,13 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                         NotificationHelper.notifyAppUpdateAvailable(app, update)
                         prefs.setLastNotifiedUpdateVersionCode(update.versionCode)
                     }
-                    if (AppUpdateChecker.shouldShowDialogForVersion(
-                            update.versionCode,
-                            prefs.getLastDismissedUpdateVersionCode(),
-                            forceManual = manual
+                    // Always show the startup update popup when a newer version is available
+                    _uiState.update {
+                        it.copy(
+                            availableUpdate = update,
+                            downloadedUpdateApkPath = null,
+                            updateStatusText = ""
                         )
-                    ) {
-                        _uiState.update { it.copy(availableUpdate = update) }
                     }
                 } else if (manual) {
                     showBanner("You're on the latest version of turnedoff (v${com.turnedoff.app.BuildConfig.VERSION_NAME}).")
@@ -168,12 +176,83 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
         }
     }
 
+    fun startInAppUpdate(update: AppUpdateInfo) {
+        if (_uiState.value.isDownloadingUpdate) return
+        if (!_uiState.value.networkStatus.isOnline) {
+            showBanner("Connect to the internet to download the v${update.versionName} update.")
+            return
+        }
+        appUpdateJob?.cancel()
+        appUpdateJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isDownloadingUpdate = true,
+                    updateDownloadProgress = 0f,
+                    updateStatusText = "Starting secure download of v${update.versionName}...",
+                    downloadedUpdateApkPath = null
+                )
+            }
+            val result = selfUpdater.downloadAndVerifyUpdate(update) { read, total, statusText ->
+                val pct = if (total > 0L) (read.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                _uiState.update {
+                    it.copy(
+                        updateDownloadProgress = pct,
+                        updateStatusText = statusText
+                    )
+                }
+            }
+            if (result.isSuccess) {
+                val apkFile = result.getOrThrow()
+                _uiState.update {
+                    it.copy(
+                        isDownloadingUpdate = false,
+                        updateDownloadProgress = 1f,
+                        updateStatusText = "Verified! Tap Install, then restart turnedoff to apply v${update.versionName}.",
+                        downloadedUpdateApkPath = apkFile.absolutePath
+                    )
+                }
+            } else {
+                val errMsg = result.exceptionOrNull()?.message ?: "Download failed"
+                _uiState.update {
+                    it.copy(
+                        isDownloadingUpdate = false,
+                        updateDownloadProgress = 0f,
+                        updateStatusText = "Update failed: $errMsg",
+                        downloadedUpdateApkPath = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelInAppUpdate() {
+        appUpdateJob?.cancel()
+        appUpdateJob = null
+        _uiState.update {
+            it.copy(
+                isDownloadingUpdate = false,
+                updateDownloadProgress = 0f,
+                updateStatusText = "",
+                downloadedUpdateApkPath = null
+            )
+        }
+    }
+
     fun dismissUpdateDialog(rememberDismissal: Boolean = true) {
+        if (_uiState.value.isDownloadingUpdate) {
+            cancelInAppUpdate()
+        }
         val current = _uiState.value.availableUpdate
         if (rememberDismissal && current != null) {
             prefs.setLastDismissedUpdateVersionCode(current.versionCode)
         }
-        _uiState.update { it.copy(availableUpdate = null) }
+        _uiState.update {
+            it.copy(
+                availableUpdate = null,
+                downloadedUpdateApkPath = null,
+                updateStatusText = ""
+            )
+        }
     }
 
     fun refreshAllState() {
@@ -188,14 +267,29 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                 val dbSize = db.getDatabaseSizeBytes()
                 val queue = db.getAllQueuedQueries()
                 val installedModels = modelManager.listInstalledModels()
-                val modelsSize = modelManager.totalModelsSizeBytes()
+                val modelsSize = installedModels.sumOf { it.sizeBytes }
                 val voicePackReady = offlineVoiceModelManager.isVoiceModelInstalled()
                 val voicePackBytes = offlineVoiceModelManager.getInstalledSizeBytes()
 
                 // Clear stale activeModelPath if model file was removed externally
-                val activePath = prefs.settings.value.activeModelPath
-                if (activePath != null && installedModels.none { it.filePath == activePath }) {
-                    prefs.setActiveModel(null, null)
+                var currentSettings = prefs.settings.value
+                val activePath = currentSettings.activeModelPath
+                if (activePath != null && installedModels.none { it.filePath == activePath && it.contentUri == null }) {
+                    prefs.setActiveModel(null, null, explicitInstantRag = null)
+                    currentSettings = prefs.settings.value
+                }
+
+                // Auto-detect & auto-activate existing on-device model unless user explicitly chose Instant RAG
+                var autoDetectedBanner: String? = null
+                if (currentSettings.activeModelPath.isNullOrBlank() && !currentSettings.userChoseInstantRag) {
+                    val best = com.turnedoff.app.ai.ModelManager.pickBestModelForAutoActivation(installedModels)
+                    if (best != null) {
+                        prefs.setActiveModel(best.filePath, best.name)
+                        if (lastAutoDetectedPath != best.filePath) {
+                            lastAutoDetectedPath = best.filePath
+                            autoDetectedBanner = "Auto-detected on-device model: ${best.name} (${best.sourceLabel})"
+                        }
+                    }
                 }
 
                 _uiState.update {
@@ -209,7 +303,8 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                         installedModels = installedModels,
                         modelsSizeBytes = modelsSize,
                         isOfflineVoicePackInstalled = voicePackReady,
-                        offlineVoicePackBytes = voicePackBytes
+                        offlineVoicePackBytes = voicePackBytes,
+                        statusBanner = autoDetectedBanner ?: it.statusBanner
                     )
                 }
             }
@@ -326,6 +421,10 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
 
     fun startInAppVoice() {
         inAppVoice.startListening(isOffline = !_uiState.value.networkStatus.isOnline)
+    }
+
+    fun finishInAppDictationNow() {
+        inAppVoice.finishDictationNow()
     }
 
     fun stopInAppVoice() {
@@ -505,16 +604,26 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
 
     fun addCustomFeed(name: String, url: String, category: FeedCategory, onResult: (String?) -> Unit) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isSyncing = true, syncProgressText = "Validating HTTPS RSS feed...") }
-            val result = syncRepository.testAndAddCustomFeed(name, url, category)
-            _uiState.update { it.copy(isSyncing = false, syncProgressText = "") }
-            if (result.isSuccess) {
-                val count = result.getOrDefault(0)
-                showBanner("Added feed \"$name\" (+$count articles cached).")
-                refreshAllState()
-                onResult(null)
-            } else {
-                onResult(result.exceptionOrNull()?.message ?: "Could not add feed.")
+            _uiState.update { it.copy(isSyncing = true, syncProgressText = "Validating HTTPS feed or webpage...") }
+            try {
+                val result = syncRepository.testAndAddCustomFeed(name, url, category)
+                if (result.isSuccess) {
+                    val added = result.getOrThrow()
+                    val msg = if (added.savedAsWebpage) {
+                        "Saved webpage \"${added.displayName}\" into your Offline Knowledge Vault!"
+                    } else {
+                        "Added feed \"${added.displayName}\" (+${added.articlesSaved} articles cached)."
+                    }
+                    showBanner(msg)
+                    refreshAllState()
+                    onResult(null)
+                } else {
+                    onResult(result.exceptionOrNull()?.message ?: "Could not add URL.")
+                }
+            } catch (t: Throwable) {
+                onResult(t.message ?: "Could not load that URL.")
+            } finally {
+                _uiState.update { it.copy(isSyncing = false, syncProgressText = "") }
             }
         }
     }
@@ -648,10 +757,83 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
         }
     }
 
+    fun rescanDeviceModels() {
+        if (_uiState.value.isScanningModels) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isScanningModels = true) }
+            val discovered = withContext(Dispatchers.IO) {
+                modelManager.listInstalledModels()
+            }
+            _uiState.update {
+                it.copy(
+                    isScanningModels = false,
+                    installedModels = discovered,
+                    modelsSizeBytes = discovered.sumOf { m -> m.sizeBytes }
+                )
+            }
+            if (discovered.isEmpty()) {
+                showBanner("No .task/.bin models detected automatically. Tap \"Scan Folder\" to select Downloads or your models folder.")
+            } else {
+                val activePath = prefs.settings.value.activeModelPath
+                if (activePath.isNullOrBlank()) {
+                    val best = com.turnedoff.app.ai.ModelManager.pickBestModelForAutoActivation(discovered)
+                    if (best != null) {
+                        prefs.setActiveModel(best.filePath, best.name)
+                        showBanner("Auto-detected & activated ${best.name} (${discovered.size} model(s) found).")
+                        return@launch
+                    }
+                }
+                showBanner("Detected ${discovered.size} on-device model(s).")
+            }
+        }
+    }
+
+    fun scanFolderForModels(treeUri: Uri) {
+        if (_uiState.value.activeDownloadId != null) return
+        downloadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    activeDownloadId = "folder_scan",
+                    downloadProgress = 0f,
+                    downloadStatusText = "Scanning selected folder for .task / .bin models..."
+                )
+            }
+            val result = modelManager.scanDocumentTreeAndImport(treeUri) { copied, total, statusText ->
+                val pct = if (total > 0L) (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                _uiState.update {
+                    it.copy(downloadProgress = pct, downloadStatusText = statusText)
+                }
+            }
+            _uiState.update { it.copy(activeDownloadId = null, downloadProgress = 0f, downloadStatusText = "") }
+            if (result.isSuccess) {
+                val found = result.getOrDefault(emptyList())
+                if (found.isEmpty()) {
+                    showBanner("No .task / .bin LLM models found in that folder.")
+                } else {
+                    val best = com.turnedoff.app.ai.ModelManager.pickBestModelForAutoActivation(found) ?: found.first()
+                    prefs.setActiveModel(best.filePath, best.name)
+                    showBanner("Detected & activated ${best.name} (${found.size} model(s) imported).")
+                    refreshAllState()
+                }
+            } else {
+                showBanner("Folder scan failed: ${result.exceptionOrNull()?.message ?: "Permission error"}")
+            }
+        }
+    }
+
     fun selectActiveModel(model: InstalledModel?) {
+        if (model != null && !model.contentUri.isNullOrBlank()) {
+            // Scoped Storage MediaStore model -> import into app storage so MediaPipe can read it reliably
+            importLocalModel(Uri.parse(model.contentUri))
+            return
+        }
         viewModelScope.launch {
             llmEngine.release()
-            prefs.setActiveModel(model?.filePath, model?.name)
+            prefs.setActiveModel(
+                path = model?.filePath,
+                name = model?.name,
+                explicitInstantRag = model == null
+            )
             showBanner(
                 if (model != null) "Active AI engine: ${model.name}"
                 else "Switched to Instant Offline RAG Engine (0 MB RAM overhead)"
@@ -660,10 +842,14 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
     }
 
     fun deleteInstalledModel(model: InstalledModel) {
+        if (!model.isManaged) {
+            showBanner("External model files in ${model.sourceLabel} are kept safe and not deleted by turnedoff.")
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             if (prefs.settings.value.activeModelPath == model.filePath) {
                 llmEngine.release()
-                prefs.setActiveModel(null, null)
+                prefs.setActiveModel(null, null, explicitInstantRag = null)
             }
             modelManager.deleteModel(model.filePath)
             showBanner("Deleted ${model.name}.")

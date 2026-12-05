@@ -7,10 +7,12 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * On-device Android TextToSpeech wrapper that streams live subtitle chunks
- * synchronized with JARVIS's spoken sentences.
+ * On-device Android TextToSpeech wrapper that streams synchronized live subtitles
+ * with strict stale-utterance guards and a completion watchdog so muted/slow OEM TTS
+ * engines can NEVER hang or block JARVIS from listening.
  */
 class JarvisSpeaker(
     context: Context,
@@ -21,10 +23,14 @@ class JarvisSpeaker(
     private var tts: TextToSpeech? = null
     @Volatile
     private var isReady = false
+    @Volatile
+    private var activeSessionId: Long = 0L
     private var pendingSpeak: Pair<String, (() -> Unit)?>? = null
     private var currentDoneCallback: (() -> Unit)? = null
-    private val chunkTextById = HashMap<String, String>()
+    private val chunkTextById = ConcurrentHashMap<String, String>()
+    @Volatile
     private var lastUtteranceId: String? = null
+    private var watchdogRunnable: Runnable? = null
 
     init {
         runCatching {
@@ -32,7 +38,7 @@ class JarvisSpeaker(
                 if (status == TextToSpeech.SUCCESS) {
                     runCatching {
                         tts?.language = Locale.US
-                        tts?.setSpeechRate(1.03f)
+                        tts?.setSpeechRate(1.04f)
                         tts?.setPitch(0.96f)
                         attachListener()
                     }
@@ -40,7 +46,7 @@ class JarvisSpeaker(
                     val queued = pendingSpeak
                     pendingSpeak = null
                     if (queued != null) {
-                        speak(queued.first, queued.second)
+                        mainHandler.post { speak(queued.first, queued.second) }
                     }
                 }
             }
@@ -50,8 +56,10 @@ class JarvisSpeaker(
     private fun attachListener() {
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
-                val sentence = utteranceId?.let { chunkTextById[it] }.orEmpty()
+                val sentence = utteranceId?.let { chunkTextById[it] } ?: return
+                val session = activeSessionId
                 mainHandler.post {
+                    if (session != activeSessionId) return@post
                     onSpeakingStateChanged(true)
                     if (sentence.isNotBlank()) onSubtitleUpdate(sentence)
                 }
@@ -59,27 +67,25 @@ class JarvisSpeaker(
 
             override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
                 val sentence = utteranceId?.let { chunkTextById[it] } ?: return
+                val session = activeSessionId
                 if (start in 0..sentence.length && end in start..sentence.length) {
-                    // Show a crisp progressive caption window around the current spoken phrase
                     val windowStart = (start - 32).coerceAtLeast(0).let { idx ->
                         if (idx == 0) 0 else sentence.indexOf(' ', idx).takeIf { it in 1 until start }?.plus(1) ?: idx
                     }
-                    val windowEnd = (end + 48).coerceAtMost(sentence.length)
+                    val windowEnd = (end + 52).coerceAtMost(sentence.length)
                     val snippet = sentence.substring(windowStart, windowEnd).trim()
                     if (snippet.isNotBlank()) {
-                        mainHandler.post { onSubtitleUpdate(snippet) }
+                        mainHandler.post {
+                            if (session == activeSessionId) onSubtitleUpdate(snippet)
+                        }
                     }
                 }
             }
 
             override fun onDone(utteranceId: String?) {
-                if (utteranceId == lastUtteranceId) {
-                    mainHandler.post {
-                        onSpeakingStateChanged(false)
-                        val cb = currentDoneCallback
-                        currentDoneCallback = null
-                        cb?.invoke()
-                    }
+                if (utteranceId != null && utteranceId == lastUtteranceId) {
+                    val session = activeSessionId
+                    mainHandler.post { completeSession(session) }
                 }
             }
 
@@ -93,16 +99,28 @@ class JarvisSpeaker(
             }
 
             private fun handleError(utteranceId: String?) {
-                if (utteranceId == lastUtteranceId || lastUtteranceId == null) {
-                    mainHandler.post {
-                        onSpeakingStateChanged(false)
-                        val cb = currentDoneCallback
-                        currentDoneCallback = null
-                        cb?.invoke()
-                    }
+                if (utteranceId == null || utteranceId == lastUtteranceId || lastUtteranceId == null) {
+                    val session = activeSessionId
+                    mainHandler.post { completeSession(session) }
                 }
             }
         })
+    }
+
+    private fun completeSession(session: Long) {
+        if (session != activeSessionId) return
+        cancelWatchdog()
+        lastUtteranceId = null
+        chunkTextById.clear()
+        onSpeakingStateChanged(false)
+        val cb = currentDoneCallback
+        currentDoneCallback = null
+        cb?.invoke()
+    }
+
+    private fun cancelWatchdog() {
+        watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        watchdogRunnable = null
     }
 
     fun speak(text: String, onComplete: (() -> Unit)? = null) {
@@ -112,47 +130,72 @@ class JarvisSpeaker(
             return
         }
 
-        if (!isReady || tts == null) {
-            pendingSpeak = clean to onComplete
-            mainHandler.post {
+        mainHandler.post {
+            stopInternal(notifyState = false)
+            val session = ++activeSessionId
+            currentDoneCallback = onComplete
+
+            if (!isReady || tts == null) {
+                pendingSpeak = clean to onComplete
                 onSpeakingStateChanged(true)
-                onSubtitleUpdate(clean.take(140))
-            }
-            // Fallback timer if TTS engine isn't installed on an unusual ROM
-            mainHandler.postDelayed({
-                if (!isReady && pendingSpeak?.first == clean) {
-                    pendingSpeak = null
-                    onSpeakingStateChanged(false)
-                    onComplete?.invoke()
+                onSubtitleUpdate(clean.take(180))
+                val fallbackWait = (clean.length * 45L).coerceIn(1800L, 4500L)
+                val wd = Runnable {
+                    if (session == activeSessionId) {
+                        pendingSpeak = null
+                        completeSession(session)
+                    }
                 }
-            }, 3200L)
-            return
-        }
-
-        stop()
-        currentDoneCallback = onComplete
-        chunkTextById.clear()
-
-        val sentences = splitIntoSubtitles(clean)
-        sentences.forEachIndexed { idx, chunk ->
-            val id = "jarvis_${UUID.randomUUID()}_$idx"
-            chunkTextById[id] = chunk
-            if (idx == sentences.lastIndex) {
-                lastUtteranceId = id
+                watchdogRunnable = wd
+                mainHandler.postDelayed(wd, fallbackWait)
+                return@post
             }
-            val queueMode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            runCatching {
-                tts?.speak(chunk, queueMode, null, id)
+
+            val sentences = splitIntoSubtitles(clean)
+            chunkTextById.clear()
+            var anyQueued = false
+
+            sentences.forEachIndexed { idx, chunk ->
+                val id = "jarvis_${session}_${UUID.randomUUID()}_$idx"
+                chunkTextById[id] = chunk
+                if (idx == sentences.lastIndex) {
+                    lastUtteranceId = id
+                }
+                val queueMode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                val rc = runCatching { tts?.speak(chunk, queueMode, null, id) }.getOrDefault(TextToSpeech.ERROR)
+                if (rc == TextToSpeech.SUCCESS) anyQueued = true
             }
+
+            onSpeakingStateChanged(true)
+            onSubtitleUpdate(sentences.first())
+
+            // Safety watchdog so muted/broken OEM TTS engines never block listening
+            val maxWaitMs = if (anyQueued) {
+                (clean.length * 75L + 2600L).coerceIn(3200L, 26000L)
+            } else {
+                2200L
+            }
+            val wd = Runnable { completeSession(session) }
+            watchdogRunnable = wd
+            mainHandler.postDelayed(wd, maxWaitMs)
         }
     }
 
     fun stop() {
+        mainHandler.post { stopInternal(notifyState = true) }
+    }
+
+    private fun stopInternal(notifyState: Boolean) {
+        activeSessionId++
+        cancelWatchdog()
         pendingSpeak = null
         currentDoneCallback = null
         lastUtteranceId = null
+        chunkTextById.clear()
         runCatching { tts?.stop() }
-        mainHandler.post { onSpeakingStateChanged(false) }
+        if (notifyState) {
+            onSpeakingStateChanged(false)
+        }
     }
 
     fun shutdown() {
@@ -171,12 +214,12 @@ class JarvisSpeaker(
 
             val chunks = mutableListOf<String>()
             for (s in rawSentences) {
-                if (s.length <= 140) {
+                if (s.length <= 150) {
                     chunks.add(s)
                 } else {
                     var start = 0
                     while (start < s.length) {
-                        val end = (start + 130).coerceAtMost(s.length)
+                        val end = (start + 140).coerceAtMost(s.length)
                         val cut = if (end < s.length) {
                             s.lastIndexOf(' ', end).takeIf { it > start + 40 } ?: end
                         } else end

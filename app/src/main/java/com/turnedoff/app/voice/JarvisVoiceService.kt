@@ -37,11 +37,12 @@ import java.util.Locale
 /**
  * Foreground microphone service for JARVIS ("Jarvis Assemble") + Floating Robot Orb.
  *
- * Engine Priority:
- * 1. Embedded 100% offline Vosk + AudioRecord engine (zero internet, zero timeouts,
- *    zero system beeps, continuous real-time wake-phrase + live offline dictation).
- * 2. Fallback: Android On-Device SpeechRecognizer (API 31+) / System SpeechRecognizer
- *    (now properly visible via AndroidManifest <queries>).
+ * v1.3.0 reliability fixes:
+ * - Vosk Grammar Mode during WAKE_PHRASE standby for reliable offline "Jarvis Assemble" triggers.
+ * - Background-thread Vosk model loading (never blocks Main Thread).
+ * - TTS watchdog & stale-callback guard so greeting ALWAYS transitions cleanly to listening.
+ * - Floating popup stays visible for 15s after answering (or until user taps ✕) and shows
+ *   live mic levels, live partial dictation, a 1-tap "Send" button, and the full answer!
  */
 class JarvisVoiceService : Service() {
 
@@ -56,6 +57,7 @@ class JarvisVoiceService : Service() {
     private var currentMode = JarvisMode.IDLE
     private var isDestroyed = false
     private var usingVosk = false
+    private var latestPartialText = ""
 
     private val hideOverlayRunnable = Runnable {
         if (currentMode == JarvisMode.WAKE_LISTENING || currentMode == JarvisMode.IDLE) {
@@ -75,6 +77,27 @@ class JarvisVoiceService : Service() {
     }
 
     private val voskListener = object : VoskOfflineVoiceEngine.Listener {
+        override fun onEngineReady(mode: VoskOfflineVoiceEngine.ListenMode) {
+            mainHandler.post {
+                if (isDestroyed) return@post
+                val label = if (mode == VoskOfflineVoiceEngine.ListenMode.WAKE_PHRASE) {
+                    "Vosk Offline Wake Active · Say \"Jarvis Assemble\""
+                } else {
+                    "Vosk Offline Dictation Ready · Speak now..."
+                }
+                JarvisStateBus.update { it.copy(engineStatus = label) }
+                if (mode == VoskOfflineVoiceEngine.ListenMode.COMMAND_DICTATION && latestPartialText.isBlank()) {
+                    JarvisStateBus.update { it.copy(liveSubtitle = "Listening offline... speak your question.") }
+                    overlayManager?.update(JarvisMode.COMMAND_LISTENING, "Listening offline... speak your question.")
+                }
+            }
+        }
+
+        override fun onMicLevel(level: Float) {
+            JarvisStateBus.update { it.copy(micLevel = level) }
+            overlayManager?.updateMicLevel(level)
+        }
+
         override fun onWakePhraseDetected(trailingCommand: String) {
             mainHandler.post {
                 if (!isDestroyed) {
@@ -86,6 +109,7 @@ class JarvisVoiceService : Service() {
         override fun onDictationPartial(partialText: String) {
             mainHandler.post {
                 if (!isDestroyed && currentMode == JarvisMode.COMMAND_LISTENING) {
+                    latestPartialText = partialText
                     val caption = "\"$partialText\""
                     JarvisStateBus.update { it.copy(liveSubtitle = caption, lastTranscript = partialText) }
                     overlayManager?.update(JarvisMode.COMMAND_LISTENING, caption)
@@ -96,18 +120,20 @@ class JarvisVoiceService : Service() {
         override fun onDictationFinal(finalText: String) {
             mainHandler.post {
                 if (isDestroyed) return@post
-                if (finalText.isNotBlank()) {
-                    handleUserSpokenQuestion(finalText)
+                val resolved = finalText.trim().ifBlank { latestPartialText.trim() }
+                latestPartialText = ""
+                if (resolved.isNotBlank()) {
+                    handleUserSpokenQuestion(resolved)
                 } else {
-                    val msg = "Didn't hear a question. Tap the robot to speak again."
-                    JarvisStateBus.update { it.copy(mode = JarvisMode.IDLE, liveSubtitle = msg) }
-                    overlayManager?.update(JarvisMode.IDLE, msg)
+                    val msg = "Didn't catch that. Tap Ask or the robot to speak again."
+                    currentMode = if (isBackgroundMode) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE
+                    JarvisStateBus.update { it.copy(mode = currentMode, liveSubtitle = msg) }
+                    overlayManager?.show(currentMode, msg)
                     if (isBackgroundMode) {
-                        transitionToWakeStandby()
-                        mainHandler.postDelayed(hideOverlayRunnable, 4500L)
-                    } else {
-                        mainHandler.postDelayed(hideOverlayRunnable, 4500L)
+                        transitionToWakeStandby(keepOverlayVisible = true)
                     }
+                    mainHandler.removeCallbacks(hideOverlayRunnable)
+                    mainHandler.postDelayed(hideOverlayRunnable, 9000L)
                 }
             }
         }
@@ -115,8 +141,14 @@ class JarvisVoiceService : Service() {
         override fun onEngineError(message: String) {
             mainHandler.post {
                 if (isDestroyed) return@post
-                JarvisStateBus.update { it.copy(statusNote = message, liveSubtitle = message) }
-                overlayManager?.update(JarvisMode.IDLE, message)
+                JarvisStateBus.update {
+                    it.copy(
+                        statusNote = message,
+                        liveSubtitle = message,
+                        engineStatus = message
+                    )
+                }
+                overlayManager?.show(JarvisMode.IDLE, message)
             }
         }
     }
@@ -131,12 +163,23 @@ class JarvisVoiceService : Service() {
                 speaker?.stop()
                 beginCommandListening()
             },
+            onDoneTap = {
+                if (usingVosk) {
+                    (application as? TurnedOffApp)?.voskEngine?.forceFinishDictation()
+                } else {
+                    val text = latestPartialText.trim()
+                    stopSystemSpeechRecognitionInternal()
+                    if (text.isNotBlank()) {
+                        handleUserSpokenQuestion(text)
+                    }
+                }
+            },
             onDismissTap = {
                 mainHandler.removeCallbacks(hideOverlayRunnable)
                 speaker?.stop()
                 overlayManager?.hide()
                 if (isBackgroundMode) {
-                    transitionToWakeStandby()
+                    transitionToWakeStandby(keepOverlayVisible = false)
                 } else {
                     stopServiceCleanly()
                 }
@@ -182,7 +225,7 @@ class JarvisVoiceService : Service() {
 
         if (action == ACTION_RESUME_AFTER_INAPP) {
             if (isBackgroundMode && currentMode != JarvisMode.SPEAKING && currentMode != JarvisMode.THINKING) {
-                transitionToWakeStandby()
+                transitionToWakeStandby(keepOverlayVisible = false)
             }
             return if (isBackgroundMode) START_STICKY else START_NOT_STICKY
         }
@@ -230,7 +273,7 @@ class JarvisVoiceService : Service() {
                 isBackgroundMode = true
                 app?.preferences?.setJarvisBackgroundEnabled(true)
                 val readyMsg = if (usingVosk) {
-                    "100% Offline Engine ready · Say \"Jarvis Assemble\"..."
+                    "Loading 100% Offline Vosk Wake Engine..."
                 } else {
                     "Standing by for \"Jarvis Assemble\" (install 41 MB Offline Voice Pack for Airplane Mode)..."
                 }
@@ -239,10 +282,11 @@ class JarvisVoiceService : Service() {
                         isBackgroundRunning = true,
                         mode = JarvisMode.WAKE_LISTENING,
                         liveSubtitle = readyMsg,
+                        engineStatus = readyMsg,
                         statusNote = null
                     )
                 }
-                transitionToWakeStandby()
+                transitionToWakeStandby(keepOverlayVisible = false)
             }
         }
 
@@ -267,18 +311,22 @@ class JarvisVoiceService : Service() {
         }
     }
 
-    private fun transitionToWakeStandby() {
+    private fun transitionToWakeStandby(keepOverlayVisible: Boolean) {
         currentMode = JarvisMode.WAKE_LISTENING
         val app = application as? TurnedOffApp
         val modelPath = app?.offlineVoiceModelManager?.getVoiceModelPath()
         usingVosk = modelPath != null
 
+        val standbyLabel = if (usingVosk) {
+            "Offline Standby · Say \"Jarvis Assemble\""
+        } else {
+            "Standing by for \"Jarvis Assemble\"..."
+        }
         JarvisStateBus.update {
             it.copy(
                 isBackgroundRunning = isBackgroundMode,
                 mode = JarvisMode.WAKE_LISTENING,
-                liveSubtitle = if (usingVosk) "Offline Standby · Say \"Jarvis Assemble\""
-                else "Standing by for \"Jarvis Assemble\"..."
+                liveSubtitle = if (keepOverlayVisible) it.liveSubtitle else standbyLabel
             )
         }
 
@@ -297,12 +345,13 @@ class JarvisVoiceService : Service() {
     private fun summonJarvisOverlay(trailingCommand: String) {
         mainHandler.removeCallbacks(hideOverlayRunnable)
         pauseAllRecognition()
+        latestPartialText = ""
 
         if (trailingCommand.isNotBlank()) {
             overlayManager?.show(JarvisMode.THINKING, "Heard: \"$trailingCommand\"")
             handleUserSpokenQuestion(trailingCommand)
         } else {
-            val greeting = "JARVIS online. How can I help you?"
+            val greeting = "JARVIS online. Listening."
             currentMode = JarvisMode.SPEAKING
             JarvisStateBus.update { it.copy(mode = JarvisMode.SPEAKING, liveSubtitle = greeting) }
             overlayManager?.show(JarvisMode.SPEAKING, greeting)
@@ -316,12 +365,13 @@ class JarvisVoiceService : Service() {
 
     private fun beginCommandListening() {
         mainHandler.removeCallbacks(hideOverlayRunnable)
+        latestPartialText = ""
         currentMode = JarvisMode.COMMAND_LISTENING
         val app = application as? TurnedOffApp
         val modelPath = app?.offlineVoiceModelManager?.getVoiceModelPath()
         usingVosk = modelPath != null
 
-        val promptMsg = if (usingVosk) "Listening offline... ask JARVIS anything." else "Listening... ask JARVIS anything."
+        val promptMsg = if (usingVosk) "Preparing offline mic... speak now." else "Listening... ask JARVIS anything."
         JarvisStateBus.update {
             it.copy(
                 mode = JarvisMode.COMMAND_LISTENING,
@@ -343,6 +393,7 @@ class JarvisVoiceService : Service() {
     }
 
     private fun handleUserSpokenQuestion(question: String) {
+        mainHandler.removeCallbacks(hideOverlayRunnable)
         pauseAllRecognition()
         currentMode = JarvisMode.THINKING
         JarvisStateBus.update {
@@ -357,7 +408,7 @@ class JarvisVoiceService : Service() {
         serviceScope.launch {
             val app = application as? TurnedOffApp
             if (app == null) {
-                speakAnswerAndFinish("I could not access local storage right now.")
+                speakAnswerAndFinish("I could not access local storage right now.", "I could not access local storage right now.")
                 return@launch
             }
 
@@ -414,31 +465,36 @@ class JarvisVoiceService : Service() {
                 }.getOrNull()
             }
 
-            val spoken = response?.spokenSummary?.ifBlank { response.answer }
+            val fullDisplay = response?.answer?.ifBlank { "I answered your question." }
                 ?: "Sorry, I ran into an issue answering that offline."
-            speakAnswerAndFinish(spoken)
+            val spoken = response?.spokenSummary?.ifBlank { fullDisplay }
+                ?: fullDisplay
+            speakAnswerAndFinish(fullDisplay, spoken)
         }
     }
 
-    private fun speakAnswerAndFinish(spokenText: String) {
+    private fun speakAnswerAndFinish(displayAnswer: String, spokenText: String) {
+        mainHandler.removeCallbacks(hideOverlayRunnable)
         currentMode = JarvisMode.SPEAKING
         pauseAllRecognition()
-        JarvisStateBus.update { it.copy(mode = JarvisMode.SPEAKING, liveSubtitle = spokenText.take(140)) }
-        overlayManager?.show(JarvisMode.SPEAKING, spokenText.take(140))
+        val initialCaption = displayAnswer.replace("\n", " ").take(240)
+        JarvisStateBus.update { it.copy(mode = JarvisMode.SPEAKING, liveSubtitle = initialCaption) }
+        overlayManager?.show(JarvisMode.SPEAKING, initialCaption)
 
         speaker?.speak(spokenText) {
             if (isDestroyed) return@speak
+            val postAnswerDisplay = displayAnswer.replace("\n", " ").take(260)
             if (isBackgroundMode) {
-                transitionToWakeStandby()
-                overlayManager?.update(JarvisMode.WAKE_LISTENING, "Tap robot to ask again, or say \"Jarvis Assemble\".")
+                transitionToWakeStandby(keepOverlayVisible = true)
+                overlayManager?.show(JarvisMode.WAKE_LISTENING, postAnswerDisplay)
                 mainHandler.removeCallbacks(hideOverlayRunnable)
-                mainHandler.postDelayed(hideOverlayRunnable, 5500L)
+                mainHandler.postDelayed(hideOverlayRunnable, 15000L)
             } else {
                 currentMode = JarvisMode.IDLE
-                JarvisStateBus.update { it.copy(mode = JarvisMode.IDLE) }
-                overlayManager?.update(JarvisMode.IDLE, "Tap robot to ask another question.")
+                JarvisStateBus.update { it.copy(mode = JarvisMode.IDLE, liveSubtitle = postAnswerDisplay) }
+                overlayManager?.show(JarvisMode.IDLE, postAnswerDisplay)
                 mainHandler.removeCallbacks(hideOverlayRunnable)
-                mainHandler.postDelayed(hideOverlayRunnable, 7000L)
+                mainHandler.postDelayed(hideOverlayRunnable, 18000L)
             }
         }
     }
@@ -476,7 +532,7 @@ class JarvisVoiceService : Service() {
         if (recognizer == null) {
             val msg = "Install the 41 MB Offline Voice Pack in the JARVIS tab for 100% offline voice!"
             JarvisStateBus.update { it.copy(statusNote = msg, liveSubtitle = msg) }
-            overlayManager?.update(JarvisMode.IDLE, msg)
+            overlayManager?.show(JarvisMode.IDLE, msg)
             return
         }
 
@@ -484,7 +540,10 @@ class JarvisVoiceService : Service() {
             recognizer.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) = Unit
                 override fun onBeginningOfSpeech() = Unit
-                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onRmsChanged(rmsdB: Float) {
+                    val norm = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                    overlayManager?.updateMicLevel(norm)
+                }
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
                 override fun onEndOfSpeech() = Unit
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
@@ -503,6 +562,7 @@ class JarvisVoiceService : Service() {
                             summonJarvisOverlay(match.trailingCommand)
                         }
                     } else if (currentMode == JarvisMode.COMMAND_LISTENING) {
+                        latestPartialText = text
                         JarvisStateBus.update { it.copy(liveSubtitle = "\"$text\"", lastTranscript = text) }
                         overlayManager?.update(JarvisMode.COMMAND_LISTENING, "\"$text\"")
                     }
@@ -524,19 +584,14 @@ class JarvisVoiceService : Service() {
                             scheduleSystemListenRestart(350L)
                         }
                     } else if (currentMode == JarvisMode.COMMAND_LISTENING) {
-                        if (best.isNotBlank()) {
-                            handleUserSpokenQuestion(best)
+                        val resolved = best.ifBlank { latestPartialText.trim() }
+                        latestPartialText = ""
+                        if (resolved.isNotBlank()) {
+                            handleUserSpokenQuestion(resolved)
                         } else {
-                            val fallbackPartial = JarvisStateBus.state.value.lastTranscript.trim()
-                            if (fallbackPartial.isNotBlank()) {
-                                handleUserSpokenQuestion(fallbackPartial)
-                            } else if (isBackgroundMode) {
-                                overlayManager?.hide()
-                                transitionToWakeStandby()
-                            } else {
-                                overlayManager?.update(JarvisMode.IDLE, "Didn't catch that. Tap robot to try again.")
-                                mainHandler.postDelayed(hideOverlayRunnable, 4000L)
-                            }
+                            overlayManager?.show(JarvisMode.IDLE, "Didn't catch that. Tap Ask to try again.")
+                            if (isBackgroundMode) transitionToWakeStandby(keepOverlayVisible = true)
+                            mainHandler.postDelayed(hideOverlayRunnable, 8000L)
                         }
                     }
                 }
@@ -545,6 +600,13 @@ class JarvisVoiceService : Service() {
                     if (isDestroyed) return
                     if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                         stopServiceCleanly()
+                        return
+                    }
+
+                    if (currentMode == JarvisMode.COMMAND_LISTENING && latestPartialText.isNotBlank()) {
+                        val fallback = latestPartialText.trim()
+                        latestPartialText = ""
+                        handleUserSpokenQuestion(fallback)
                         return
                     }
 
@@ -557,16 +619,16 @@ class JarvisVoiceService : Service() {
                         scheduleSystemListenRestart(if (offlineError) 2500L else 500L)
                     } else if (currentMode == JarvisMode.COMMAND_LISTENING) {
                         val msg = if (offlineError) {
-                            "System speech needs internet here. Install the 41 MB Offline Voice Pack in the JARVIS tab for 100% offline voice!"
+                            "Install the 41 MB Offline Voice Pack in the JARVIS tab for 100% offline popup voice!"
                         } else {
-                            "Didn't catch that. Tap the robot to try again."
+                            "Didn't hear a question. Tap Ask to speak again."
                         }
                         JarvisStateBus.update { it.copy(mode = JarvisMode.IDLE, liveSubtitle = msg) }
-                        overlayManager?.update(JarvisMode.IDLE, msg)
+                        overlayManager?.show(JarvisMode.IDLE, msg)
                         if (isBackgroundMode) {
-                            transitionToWakeStandby()
+                            transitionToWakeStandby(keepOverlayVisible = true)
                         }
-                        mainHandler.postDelayed(hideOverlayRunnable, 5500L)
+                        mainHandler.postDelayed(hideOverlayRunnable, 9000L)
                     }
                 }
             })
@@ -614,6 +676,8 @@ class JarvisVoiceService : Service() {
                 isBackgroundRunning = false,
                 mode = JarvisMode.IDLE,
                 liveSubtitle = "",
+                micLevel = 0f,
+                engineStatus = "Offline Engine Idle",
                 isOverlayShowing = false
             )
         }
@@ -633,6 +697,7 @@ class JarvisVoiceService : Service() {
             it.copy(
                 isBackgroundRunning = false,
                 mode = JarvisMode.IDLE,
+                micLevel = 0f,
                 isOverlayShowing = false
             )
         }
@@ -686,7 +751,7 @@ class JarvisVoiceService : Service() {
         )
 
         val engineNote = if ((application as? TurnedOffApp)?.offlineVoiceModelManager?.isVoiceModelInstalled() == true) {
-            "100% Offline Active · Say \"Jarvis Assemble\" anywhere."
+            "100% Offline Vosk Ready · Say \"Jarvis Assemble\" anywhere."
         } else {
             "Say \"Jarvis Assemble\" anywhere to summon JARVIS."
         }

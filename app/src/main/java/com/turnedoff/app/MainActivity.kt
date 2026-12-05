@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -57,6 +58,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.turnedoff.app.data.QueueStatus
 import com.turnedoff.app.ui.MainViewModel
+import com.turnedoff.app.update.AppSelfUpdater
+import com.turnedoff.app.voice.JarvisVoiceService
+import java.io.File
 import com.turnedoff.app.ui.components.ChipModelIcon
 import com.turnedoff.app.ui.components.FeedWaveIcon
 import com.turnedoff.app.ui.components.QueueClockIcon
@@ -113,6 +117,26 @@ private fun TurnedOffRoot(vm: MainViewModel) {
     var hasOverlayPermission by remember { mutableStateOf(checkOverlay()) }
     var hasNotificationPermission by remember { mutableStateOf(checkNotif()) }
     var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingInstallApkPath by remember { mutableStateOf<String?>(null) }
+    var needsInstallPermissionNote by remember { mutableStateOf(false) }
+
+    fun launchApkInstaller(apkPath: String) {
+        val apkFile = File(apkPath)
+        if (!apkFile.exists()) return
+        if (!AppSelfUpdater.canInstallPackages(context)) {
+            pendingInstallApkPath = apkPath
+            needsInstallPermissionNote = true
+            runCatching {
+                context.startActivity(AppSelfUpdater.buildInstallPermissionIntent(context))
+            }
+        } else {
+            pendingInstallApkPath = null
+            needsInstallPermissionNote = false
+            runCatching {
+                context.startActivity(AppSelfUpdater.buildInstallApkIntent(context, apkFile))
+            }
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -121,6 +145,10 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                 hasOverlayPermission = checkOverlay()
                 hasNotificationPermission = checkNotif()
                 vm.refreshAllState()
+                val waitingApk = pendingInstallApkPath
+                if (waitingApk != null && AppSelfUpdater.canInstallPackages(context)) {
+                    launchApkInstaller(waitingApk)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -132,6 +160,14 @@ private fun TurnedOffRoot(vm: MainViewModel) {
     ) { uri ->
         if (uri != null) {
             vm.importLocalModel(uri)
+        }
+    }
+
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            vm.scanFolderForModels(uri)
         }
     }
 
@@ -176,6 +212,21 @@ private fun TurnedOffRoot(vm: MainViewModel) {
             runCatching {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+    }
+
+    // Auto-restore background JARVIS listening on app launch if user kept it enabled
+    LaunchedEffect(state.settings.jarvisBackgroundEnabled, hasMicPermission) {
+        if (state.settings.jarvisBackgroundEnabled && hasMicPermission && !state.jarvisVoiceState.isBackgroundRunning) {
+            runCatching { JarvisVoiceService.startBackground(context) }
+        }
+    }
+
+    // Automatically launch Android installer as soon as the in-app update APK is downloaded & SHA-256 verified
+    LaunchedEffect(state.downloadedUpdateApkPath) {
+        val apkPath = state.downloadedUpdateApkPath
+        if (!apkPath.isNullOrBlank()) {
+            launchApkInstaller(apkPath)
         }
     }
 
@@ -300,6 +351,7 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                     onVoiceButtonClick = {
                         requestMicThen { vm.startInAppVoice() }
                     },
+                    onFinishDictation = vm::finishInAppDictationNow,
                     onStopVoice = vm::stopInAppVoice
                 )
                 1 -> JarvisGuideScreen(
@@ -363,6 +415,10 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                     onImportLocalModelClick = {
                         modelPickerLauncher.launch(arrayOf("*/*"))
                     },
+                    onRescanModels = vm::rescanDeviceModels,
+                    onScanFolderClick = {
+                        folderPickerLauncher.launch(null)
+                    },
                     onSelectModel = vm::selectActiveModel,
                     onDeleteModel = vm::deleteInstalledModel,
                     onWifiOnlyChanged = vm::setWifiOnlySync,
@@ -385,8 +441,13 @@ private fun TurnedOffRoot(vm: MainViewModel) {
     }
 
     state.availableUpdate?.let { update ->
+        val readyApkPath = state.downloadedUpdateApkPath
         AlertDialog(
-            onDismissRequest = { vm.dismissUpdateDialog(rememberDismissal = true) },
+            onDismissRequest = {
+                if (!state.isDownloadingUpdate) {
+                    vm.dismissUpdateDialog(rememberDismissal = false)
+                }
+            },
             containerColor = TurnedOffColors.Surface,
             titleContentColor = TurnedOffColors.TextPrimary,
             textContentColor = TurnedOffColors.TextSecondary,
@@ -396,7 +457,7 @@ private fun TurnedOffRoot(vm: MainViewModel) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "A newer version of turnedoff is available (you have v${BuildConfig.VERSION_NAME}).",
+                        text = "A newer version of turnedoff is ready (installed: v${BuildConfig.VERSION_NAME}). Update automatically right inside the app, then restart turnedoff to apply v${update.versionName}.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TurnedOffColors.TextPrimary
                     )
@@ -407,9 +468,31 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                     )
                     if (update.sha256.isNotBlank()) {
                         Text(
-                            text = "SHA-256: ${update.sha256.take(16)}...",
+                            text = "Verified SHA-256: ${update.sha256.take(16)}...",
                             style = MaterialTheme.typography.labelSmall,
                             color = TurnedOffColors.Emerald
+                        )
+                    }
+                    if (state.isDownloadingUpdate) {
+                        LinearProgressIndicator(
+                            progress = { state.updateDownloadProgress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = TurnedOffColors.Cyan,
+                            trackColor = TurnedOffColors.SurfaceElevated
+                        )
+                    }
+                    if (state.updateStatusText.isNotBlank()) {
+                        Text(
+                            text = state.updateStatusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (readyApkPath != null) TurnedOffColors.Emerald else TurnedOffColors.Cyan
+                        )
+                    }
+                    if (needsInstallPermissionNote) {
+                        Text(
+                            text = "Enable \"Allow from this source\" for turnedoff, then press Back to install automatically.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TurnedOffColors.Amber
                         )
                     }
                 }
@@ -417,33 +500,54 @@ private fun TurnedOffRoot(vm: MainViewModel) {
             confirmButton = {
                 Button(
                     onClick = {
-                        vm.dismissUpdateDialog(rememberDismissal = false)
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, update.downloadUrl.toUri()))
+                        if (readyApkPath != null) {
+                            launchApkInstaller(readyApkPath)
+                        } else {
+                            vm.startInAppUpdate(update)
                         }
                     },
+                    enabled = !state.isDownloadingUpdate,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = TurnedOffColors.Cyan,
+                        containerColor = if (readyApkPath != null) TurnedOffColors.Emerald else TurnedOffColors.Cyan,
                         contentColor = TurnedOffColors.Canvas
                     )
                 ) {
-                    Text("Download Update")
+                    Text(
+                        when {
+                            state.isDownloadingUpdate -> "Updating..."
+                            readyApkPath != null -> "Install & Restart"
+                            else -> "Update Now"
+                        }
+                    )
                 }
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (!state.isDownloadingUpdate) {
+                        TextButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, update.siteUrl.toUri()))
+                                }
+                            }
+                        ) {
+                            Text("Site", color = TurnedOffColors.Cyan)
+                        }
+                    }
                     TextButton(
                         onClick = {
-                            vm.dismissUpdateDialog(rememberDismissal = false)
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, update.siteUrl.toUri()))
+                            if (state.isDownloadingUpdate) {
+                                vm.cancelInAppUpdate()
+                            } else {
+                                needsInstallPermissionNote = false
+                                vm.dismissUpdateDialog(rememberDismissal = true)
                             }
                         }
                     ) {
-                        Text("Visit Site", color = TurnedOffColors.Cyan)
-                    }
-                    TextButton(onClick = { vm.dismissUpdateDialog(rememberDismissal = true) }) {
-                        Text("Later", color = TurnedOffColors.TextSecondary)
+                        Text(
+                            if (state.isDownloadingUpdate) "Cancel" else "Later",
+                            color = TurnedOffColors.TextSecondary
+                        )
                     }
                 }
             }

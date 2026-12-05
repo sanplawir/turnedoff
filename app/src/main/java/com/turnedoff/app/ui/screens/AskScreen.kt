@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -75,6 +76,7 @@ fun AskScreen(
     onQueueQuestion: (String) -> Unit,
     onSyncNow: () -> Unit,
     onVoiceButtonClick: () -> Unit,
+    onFinishDictation: () -> Unit,
     onStopVoice: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -169,6 +171,31 @@ fun AskScreen(
                         maxLines = 4,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (voice.mode == JarvisMode.COMMAND_LISTENING) {
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = { voice.micLevel.coerceIn(0.05f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = TurnedOffColors.Emerald,
+                            trackColor = TurnedOffColors.Canvas
+                        )
+                    }
+                }
+                if (voice.mode == JarvisMode.COMMAND_LISTENING) {
+                    Button(
+                        onClick = onFinishDictation,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TurnedOffColors.Emerald,
+                            contentColor = TurnedOffColors.Canvas
+                        )
+                    ) {
+                        Text("Send", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    }
                 }
                 OutlinedButton(
                     onClick = onStopVoice,

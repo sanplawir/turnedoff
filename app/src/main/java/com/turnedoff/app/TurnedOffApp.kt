@@ -13,6 +13,7 @@ import com.turnedoff.app.sync.ConnectivityObserver
 import com.turnedoff.app.sync.NewsSyncRepository
 import com.turnedoff.app.sync.NotificationHelper
 import com.turnedoff.app.sync.SyncScheduler
+import com.turnedoff.app.update.AppSelfUpdater
 import com.turnedoff.app.update.AppUpdateChecker
 import com.turnedoff.app.voice.OfflineVoiceModelManager
 import com.turnedoff.app.voice.VoskOfflineVoiceEngine
@@ -37,6 +38,7 @@ class TurnedOffApp : Application(), Configuration.Provider {
     }
     val connectivityObserver: ConnectivityObserver by lazy { ConnectivityObserver(this) }
     val updateChecker: AppUpdateChecker by lazy { AppUpdateChecker() }
+    val selfUpdater: AppSelfUpdater by lazy { AppSelfUpdater(this) }
 
     override fun onCreate() {
         super.onCreate()

@@ -48,6 +48,21 @@ class JarvisInAppVoiceController(
     )
 
     private val voskListener = object : VoskOfflineVoiceEngine.Listener {
+        override fun onEngineReady(mode: VoskOfflineVoiceEngine.ListenMode) {
+            mainHandler.post {
+                JarvisStateBus.update {
+                    it.copy(
+                        engineStatus = "Vosk Offline Dictation Active",
+                        liveSubtitle = if (latestPartial.isBlank()) "Listening offline... speak your question." else "\"$latestPartial\""
+                    )
+                }
+            }
+        }
+
+        override fun onMicLevel(level: Float) {
+            JarvisStateBus.update { it.copy(micLevel = level) }
+        }
+
         override fun onWakePhraseDetected(trailingCommand: String) = Unit
 
         override fun onDictationPartial(partialText: String) {
@@ -268,6 +283,17 @@ class JarvisInAppVoiceController(
     fun speak(text: String) {
         if (text.isBlank()) return
         speaker.speak(text)
+    }
+
+    fun finishDictationNow() {
+        if (usingVosk) {
+            app.voskEngine.forceFinishDictation()
+        } else if (latestPartial.isNotBlank()) {
+            val text = latestPartial.trim()
+            latestPartial = ""
+            stopSystemListeningInternal()
+            onTranscriptReady(text)
+        }
     }
 
     fun stopAll() {

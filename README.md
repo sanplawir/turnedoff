@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://sanplawir.github.io/turnedoff/"><strong>Download Website</strong></a> ·
-  <a href="https://github.com/sanplawir/turnedoff/releases/download/v1.2.0/turnedoff-arm64.apk"><strong>Direct APK Download (v1.2.0 · 14.9 MB)</strong></a> ·
+  <a href="https://github.com/sanplawir/turnedoff/releases/download/v1.3.0/turnedoff-arm64.apk"><strong>Direct APK Download (v1.3.0 · 14.9 MB)</strong></a> ·
   <a href="SECURITY.md"><strong>Security Policy</strong></a>
 </p>
 
@@ -19,31 +19,33 @@
 
 ## Key Features
 
-- **100% True Offline JARVIS Voice Control ("Jarvis Assemble"):** Embedded **Vosk (`0.3.75`) + `AudioRecord`** streaming speech engine (`~41 MB` one-time offline voice pack) plus Android 11+ `<queries>` + On-Device `SpeechRecognizer` fallback. Works completely offline in Airplane Mode with continuous background wake-phrase listening (ON/OFF toggle), live word-by-word offline dictation, a draggable animated circular robot orb, and synchronized live speaking subtitles.
+- **100% True Offline JARVIS Voice Control ("Jarvis Assemble"):** Embedded **Vosk (`0.3.75`) + `AudioRecord`** streaming speech engine (`~41 MB` one-time offline voice pack) with dedicated **Grammar Mode** for crisp offline `"Jarvis Assemble"` wake detection, full-vocabulary offline dictation, live microphone level meter, 1-tap Send button, and a draggable floating robot orb with synchronized live speaking subtitles.
+- **Automatic On-Device Model Detection:** Automatically scans app storage, Downloads, Documents, and MediaStore for existing `.task` / `.bin` / `.litertlm` LLM models (plus a Scoped-Storage-safe folder scanner) and auto-activates your best local model without requiring re-downloads.
 - **Unrestricted Q&A + Instant Math & Auto-Learning Vault:**
   - Deterministic zero-hallucination local math (`1 + 1`, percentages, `sqrt`), local clock/date, and greetings out of the box.
   - When online, automatically fetches clean HTTPS knowledge from **Wikipedia**, **DuckDuckGo Instant Answers**, and **Google News RSS** and permanently saves it into your local SQLite FTS5 vault for offline recall later.
-  - Download **Qwen 2.5 (0.5B or 1.5B)** or import any `.task`/`.bin` MediaPipe LLM in the **Models** tab for unrestricted independent offline thinking across coding, science, writing, and everyday chat—while transparently flagging offline status & offering **Queue for Next Sync** on breaking/live topics.
+  - Paste any HTTPS RSS/Atom feed **or** regular webpage URL into the Offline Knowledge Vault—turnedoff auto-discovers RSS feeds or saves the webpage text directly for offline reading and JARVIS Q&A.
+  - Download **Qwen 2.5 (0.5B or 1.5B)** or auto-detect/import any `.task`/`.bin` MediaPipe LLM in the **Models** tab for unrestricted independent offline thinking across coding, science, writing, and everyday chat—while transparently flagging offline status & offering **Queue for Next Sync** on breaking/live topics.
 - **Smart Online Auto-Sync:** Automatically fetches clean article text over HTTPS via Android `WorkManager` from curated World, Tech, Science, Business, and Sports RSS/Atom feeds—plus custom HTTPS feeds—with Wi-Fi-only toggle, sync intervals (`2h`/`6h`/`12h`/`24h`/`Manual`), and auto-expiry (`7`/`14`/`30` days).
 - **True Offline AI Chat & Search (On-Device RAG):**
   - Fast local **SQLite FTS5** search with BM25 + title + recency ranking.
-  - **Dual-Mode Offline Engine:** Works instantly out of the box with the built-in zero-download **Instant Offline RAG Engine**, and supports **Google MediaPipe GenAI (`LlmInference`)** on-device generative LLMs (download curated open-weight LiteRT `.task` models like Qwen 2.5 0.5B/1.5B over Wi-Fi, or import any local `.task`/`.bin` model).
+  - **Dual-Mode Offline Engine:** Works instantly out of the box with the built-in zero-download **Instant Offline RAG Engine**, and supports **Google MediaPipe GenAI (`LlmInference`)** on-device generative LLMs (download curated open-weight LiteRT `.task` models like Qwen 2.5 0.5B/1.5B over Wi-Fi, or auto-detect/import any local `.task`/`.bin` model).
   - **Cited Sources & Anti-Hallucination:** Every answer links to the exact locally saved headline, source, and timestamp—and never makes up facts when no synced articles match.
 - **"Ask Now, Fetch Later" Queue:** Queue unanswered questions while offline; `WorkManager` automatically fetches fresh coverage when signal returns and notifies you.
 - **Ad-Free Offline Reader:** Tap any citation or cached article to read cleanly offline.
-- **Automatic In-App Update Alerts:** Checks [`https://sanplawir.github.io/turnedoff/version.json`](https://sanplawir.github.io/turnedoff/version.json) over HTTPS when online, showing an in-app popup and deduplicated Android notification linking directly to the latest verified release APK.
+- **Automatic In-App Self-Updater:** Checks [`https://sanplawir.github.io/turnedoff/version.json`](https://sanplawir.github.io/turnedoff/version.json) over HTTPS on app launch, shows an immediate update popup, downloads & **SHA-256 verifies** the new APK inside the app, and launches the Android installer so you can update and restart seamlessly.
 
 ## Optimization & Size Breakdown
 
-The signed release APK (`turnedoff-arm64.apk`) is optimized to **14.9 MB** (`15,601,823` bytes) with zero bloat:
+The signed release APK (`turnedoff-arm64.apk`) is optimized to **14.90 MB** (`15,625,166` bytes) with zero bloat:
 - R8 code minification + resource shrinking + resource optimization enabled.
 - Single `classes.dex` using native `SQLiteOpenHelper` + FTS5 and custom vector Compose icons (no heavy ORM or icon-pack bloat).
 - Single `arm64-v8a` ABI filter with compressed JNI packaging (`libllm_inference_engine_jni.so` `9.78 MB` + `libvosk.so` `3.11 MB` + `libjnidispatch.so` `40 KB`).
 
-## Release Verification (v1.2.0)
+## Release Verification (v1.3.0)
 
 - **File:** `turnedoff-arm64.apk`
-- **SHA-256:** `d79a00dc7390323cf320bd0466cca4165976b84c47ba43258ea80e9ed787c5d4`
+- **SHA-256:** `4f34fdb2054091fd9735c220fe205aa9a5a57daf6da982ed0b31eee694c6496f`
 - **Signing:** 4096-bit RSA, APK Signature Scheme v2 + v3
 
 ## Security & Privacy

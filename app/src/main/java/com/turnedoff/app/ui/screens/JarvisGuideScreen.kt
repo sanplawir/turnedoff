@@ -105,6 +105,46 @@ fun JarvisGuideScreen(
                 }
                 StatusPill(label = pillLabel, accent = pillAccent, background = pillBg)
 
+                if (voice.engineStatus.isNotBlank()) {
+                    Text(
+                        text = voice.engineStatus,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TurnedOffColors.TextSecondary
+                    )
+                }
+
+                if (voice.isBackgroundRunning || voice.mode == JarvisMode.COMMAND_LISTENING || voice.mode == JarvisMode.WAKE_LISTENING) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "LIVE MICROPHONE INPUT",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TurnedOffColors.TextMuted
+                            )
+                            Text(
+                                text = if (voice.micLevel > 0.08f) "Voice Detected" else "Listening...",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (voice.micLevel > 0.08f) TurnedOffColors.Emerald else TurnedOffColors.TextSecondary
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { voice.micLevel.coerceIn(0.03f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(6.dp)),
+                            color = if (voice.micLevel > 0.08f) TurnedOffColors.Emerald else TurnedOffColors.Cyan,
+                            trackColor = TurnedOffColors.Canvas
+                        )
+                    }
+                }
+
                 if (voice.liveSubtitle.isNotBlank()) {
                     Column(
                         modifier = Modifier

@@ -44,6 +44,8 @@ fun ModelsSettingsScreen(
     onDownloadModel: (ModelCatalogItem) -> Unit,
     onCancelDownload: () -> Unit,
     onImportLocalModelClick: () -> Unit,
+    onRescanModels: () -> Unit,
+    onScanFolderClick: () -> Unit,
     onSelectModel: (InstalledModel?) -> Unit,
     onDeleteModel: (InstalledModel) -> Unit,
     onWifiOnlyChanged: (Boolean) -> Unit,
@@ -128,29 +130,61 @@ fun ModelsSettingsScreen(
                     }
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onRescanModels,
+                        enabled = !state.isScanningModels && state.activeDownloadId == null,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Emerald.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            if (state.isScanningModels) "Scanning..." else "Auto-Detect Models",
+                            color = TurnedOffColors.Emerald,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onScanFolderClick,
+                        enabled = state.activeDownloadId == null,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Cyan.copy(alpha = 0.5f))
+                    ) {
+                        Text(
+                            "Scan Folder",
+                            color = TurnedOffColors.Cyan,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+
                 OutlinedButton(
                     onClick = onImportLocalModelClick,
                     enabled = state.activeDownloadId == null,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Cyan.copy(alpha = 0.5f))
+                    border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Border)
                 ) {
-                    Text("Import Local .task / .bin Model File", color = TurnedOffColors.Cyan)
+                    Text("Import Single .task / .bin Model File", color = TurnedOffColors.TextPrimary)
                 }
             }
         }
 
-        // Installed Models
+        // Installed & Auto-Detected Models
         if (state.installedModels.isNotEmpty()) {
             item(key = "installed_header") {
                 Text(
-                    text = "INSTALLED MODELS (${ModelManager.formatBytes(state.modelsSizeBytes)})",
+                    text = "DETECTED & INSTALLED MODELS (${ModelManager.formatBytes(state.modelsSizeBytes)})",
                     style = MaterialTheme.typography.labelSmall,
                     color = TurnedOffColors.TextMuted
                 )
             }
-            items(state.installedModels, key = { it.filePath }) { model ->
-                val isActive = state.settings.activeModelPath == model.filePath
+            items(state.installedModels, key = { it.filePath + "|" + (it.contentUri ?: "") }) { model ->
+                val isActive = state.settings.activeModelPath == model.filePath && model.contentUri == null
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -167,18 +201,29 @@ fun ModelsSettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(model.name, style = MaterialTheme.typography.titleMedium, color = TurnedOffColors.TextPrimary)
                         Text(
-                            text = "${ModelManager.formatBytes(model.sizeBytes)} · ${if (isActive) "Active" else "Ready"}",
+                            text = "${ModelManager.formatBytes(model.sizeBytes)} · ${model.sourceLabel} · ${if (isActive) "Active" else "Ready"}",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isActive) TurnedOffColors.Emerald else TurnedOffColors.TextSecondary
                         )
                     }
                     if (!isActive) {
                         TextButton(onClick = { onSelectModel(model) }) {
-                            Text("Use", color = TurnedOffColors.Cyan)
+                            Text(
+                                if (model.contentUri != null) "Activate" else "Use",
+                                color = TurnedOffColors.Cyan
+                            )
                         }
                     }
-                    TextButton(onClick = { onDeleteModel(model) }) {
-                        Text("Delete", color = TurnedOffColors.Coral)
+                    if (model.isManaged) {
+                        TextButton(onClick = { onDeleteModel(model) }) {
+                            Text("Delete", color = TurnedOffColors.Coral)
+                        }
+                    } else {
+                        StatusPill(
+                            label = "DETECTED",
+                            accent = TurnedOffColors.Cyan,
+                            background = TurnedOffColors.CyanDim
+                        )
                     }
                 }
             }
@@ -193,7 +238,7 @@ fun ModelsSettingsScreen(
             )
         }
         items(state.catalogModels, key = { it.id }) { item ->
-            val alreadyInstalled = state.installedModels.any { it.filePath.endsWith(item.fileName) }
+            val alreadyInstalled = state.installedModels.any { ModelManager.matchesCatalogItem(it, item) }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -228,7 +273,7 @@ fun ModelsSettingsScreen(
                         )
                     }
                 } else {
-                    Text("Installed on device", style = MaterialTheme.typography.labelSmall, color = TurnedOffColors.Emerald)
+                    Text("Detected on device · Ready to use", style = MaterialTheme.typography.labelSmall, color = TurnedOffColors.Emerald)
                 }
             }
         }

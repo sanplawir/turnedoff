@@ -22,6 +22,7 @@ class AppPreferences(context: Context) {
         lastSyncTimestamp = prefs.getLong(KEY_LAST_SYNC, 0L),
         activeModelPath = prefs.getString(KEY_ACTIVE_MODEL_PATH, null),
         activeModelName = prefs.getString(KEY_ACTIVE_MODEL_NAME, null),
+        userChoseInstantRag = prefs.getBoolean(KEY_USER_CHOSE_INSTANT_RAG, false),
         maxTokens = prefs.getInt(KEY_MAX_TOKENS, 1024),
         jarvisBackgroundEnabled = prefs.getBoolean(KEY_JARVIS_BG_ENABLED, false),
         jarvisAutoSpeak = prefs.getBoolean(KEY_JARVIS_AUTO_SPEAK, true)
@@ -47,14 +48,18 @@ class AppPreferences(context: Context) {
         _settings.value = loadSettings()
     }
 
-    fun setActiveModel(path: String?, name: String?) {
+    fun setActiveModel(path: String?, name: String?, explicitInstantRag: Boolean? = null) {
         prefs.edit {
             if (path.isNullOrBlank()) {
                 remove(KEY_ACTIVE_MODEL_PATH)
                 remove(KEY_ACTIVE_MODEL_NAME)
+                if (explicitInstantRag != null) {
+                    putBoolean(KEY_USER_CHOSE_INSTANT_RAG, explicitInstantRag)
+                }
             } else {
                 putString(KEY_ACTIVE_MODEL_PATH, path)
                 putString(KEY_ACTIVE_MODEL_NAME, name ?: "Local LLM")
+                putBoolean(KEY_USER_CHOSE_INSTANT_RAG, false)
             }
         }
         _settings.value = loadSettings()
@@ -96,6 +101,7 @@ class AppPreferences(context: Context) {
         private const val KEY_LAST_SYNC = "last_sync_ts"
         private const val KEY_ACTIVE_MODEL_PATH = "active_model_path"
         private const val KEY_ACTIVE_MODEL_NAME = "active_model_name"
+        private const val KEY_USER_CHOSE_INSTANT_RAG = "user_chose_instant_rag"
         private const val KEY_MAX_TOKENS = "max_tokens"
         private const val KEY_LAST_NOTIFIED_UPDATE = "last_notified_update_vc"
         private const val KEY_LAST_DISMISSED_UPDATE = "last_dismissed_update_vc"

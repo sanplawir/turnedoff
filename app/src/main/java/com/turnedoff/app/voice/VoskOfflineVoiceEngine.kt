@@ -15,10 +15,15 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.sqrt
 
 /**
- * 100% offline streaming speech recognition engine powered by embedded Vosk + Android AudioRecord.
- * Runs continuously with zero internet, zero Google Speech Services dependency, zero timeouts,
- * and zero system beeps — supporting both continuous "Jarvis Assemble" wake-phrase detection
- * and live streaming offline dictation with smart silence-endpoint detection.
+ * 100% offline streaming speech engine powered by embedded Vosk + Android AudioRecord.
+ *
+ * Key architecture fixes in v1.3.0:
+ * - Loads the 41 MB Vosk acoustic Model strictly on a background thread (never blocks Main Thread).
+ * - Uses Vosk Grammar Mode during WAKE_PHRASE standby so "Jarvis Assemble" triggers reliably
+ *   offline even with accents or quiet voices, while switching instantly to a full-vocabulary
+ *   Recognizer for COMMAND_DICTATION.
+ * - Exposes real-time mic RMS level (0..1) so the floating orb & UI animate from live audio.
+ * - Supports forceFinishDictation() so tapping "Done" submits spoken text immediately.
  */
 class VoskOfflineVoiceEngine(
     private val context: Context
@@ -29,15 +34,20 @@ class VoskOfflineVoiceEngine(
     }
 
     interface Listener {
+        fun onEngineReady(mode: ListenMode) = Unit
+        fun onMicLevel(level: Float) = Unit
         fun onWakePhraseDetected(trailingCommand: String)
         fun onDictationPartial(partialText: String)
         fun onDictationFinal(finalText: String)
         fun onEngineError(message: String)
     }
 
+    private val lock = Any()
     private val isRunning = AtomicBoolean(false)
     private val isPaused = AtomicBoolean(false)
+    private val forceSubmitFlag = AtomicBoolean(false)
     private val currentMode = AtomicReference(ListenMode.WAKE_PHRASE)
+    private val activeListener = AtomicReference<Listener?>(null)
 
     @Volatile
     private var model: Model? = null
@@ -45,24 +55,6 @@ class VoskOfflineVoiceEngine(
     private var loadedModelPath: String? = null
     @Volatile
     private var workerThread: Thread? = null
-    @Volatile
-    private var listener: Listener? = null
-
-    fun isModelLoaded(): Boolean = model != null
-
-    fun ensureModelLoaded(modelPath: String): Boolean {
-        if (model != null && loadedModelPath == modelPath) return true
-        releaseModel()
-        return try {
-            model = Model(modelPath)
-            loadedModelPath = modelPath
-            true
-        } catch (_: Throwable) {
-            model = null
-            loadedModelPath = null
-            false
-        }
-    }
 
     fun start(modelPath: String, mode: ListenMode, listener: Listener): Boolean {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -70,59 +62,92 @@ class VoskOfflineVoiceEngine(
             return false
         }
 
-        this.listener = listener
-        currentMode.set(mode)
-        isPaused.set(false)
+        synchronized(lock) {
+            activeListener.set(listener)
+            currentMode.set(mode)
+            forceSubmitFlag.set(false)
+            isPaused.set(false)
 
-        if (isRunning.get()) {
-            // Already streaming AudioRecord — just switch mode instantaneously!
+            if (isRunning.get() && workerThread?.isAlive == true && loadedModelPath == modelPath) {
+                // Already streaming AudioRecord on background thread — seamlessly switch mode & listener!
+                listener.onEngineReady(mode)
+                return true
+            }
+
+            stopAndJoinLocked()
+            isRunning.set(true)
+            val thread = Thread({ runAudioLoop(modelPath) }, "jarvis-vosk-audio")
+            workerThread = thread
+            thread.start()
             return true
         }
-
-        if (!ensureModelLoaded(modelPath)) {
-            listener.onEngineError("Offline voice pack failed to load. Try reinstalling it in the JARVIS tab.")
-            return false
-        }
-
-        isRunning.set(true)
-        val thread = Thread({ runAudioLoop() }, "jarvis-vosk-audio")
-        workerThread = thread
-        thread.start()
-        return true
-    }
-
-    fun switchMode(mode: ListenMode) {
-        currentMode.set(mode)
-        isPaused.set(false)
     }
 
     fun setPaused(paused: Boolean) {
         isPaused.set(paused)
     }
 
+    fun forceFinishDictation() {
+        forceSubmitFlag.set(true)
+    }
+
     fun stop() {
-        isRunning.set(false)
-        isPaused.set(false)
-        runCatching { workerThread?.interrupt() }
-        workerThread = null
+        synchronized(lock) {
+            stopAndJoinLocked()
+        }
     }
 
     fun shutdown() {
-        stop()
-        releaseModel()
+        synchronized(lock) {
+            stopAndJoinLocked()
+            releaseModelLocked()
+        }
     }
 
-    private fun releaseModel() {
+    private fun stopAndJoinLocked() {
+        isRunning.set(false)
+        isPaused.set(false)
+        forceSubmitFlag.set(false)
+        val t = workerThread
+        workerThread = null
+        if (t != null && t !== Thread.currentThread()) {
+            runCatching { t.interrupt() }
+            runCatching { t.join(900L) }
+        }
+    }
+
+    private fun releaseModelLocked() {
         runCatching { model?.close() }
         model = null
         loadedModelPath = null
     }
 
-    private fun runAudioLoop() {
-        val activeModel = model ?: run {
+    private fun ensureModelLoadedOnWorker(modelPath: String): Model? {
+        val existing = model
+        if (existing != null && loadedModelPath == modelPath) return existing
+        synchronized(lock) {
+            releaseModelLocked()
+            return try {
+                val created = Model(modelPath)
+                model = created
+                loadedModelPath = modelPath
+                created
+            } catch (_: Throwable) {
+                model = null
+                loadedModelPath = null
+                null
+            }
+        }
+    }
+
+    private fun runAudioLoop(modelPath: String) {
+        val activeModel = ensureModelLoadedOnWorker(modelPath)
+        if (activeModel == null) {
             isRunning.set(false)
+            activeListener.get()?.onEngineError("Offline voice pack failed to load. Reinstall it in the JARVIS tab.")
             return
         }
+        if (!isRunning.get()) return
 
         val minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
@@ -133,14 +158,25 @@ class VoskOfflineVoiceEngine(
         val audioRecord = createAudioRecordSafe(minBuf * 2)
         if (audioRecord == null) {
             isRunning.set(false)
-            listener?.onEngineError("Unable to open device microphone.")
+            activeListener.get()?.onEngineError("Microphone is busy or unavailable.")
             return
         }
 
-        var recognizer: Recognizer? = null
+        var wakeRecognizer: Recognizer? = null
+        var dictationRecognizer: Recognizer? = null
+
         try {
-            recognizer = Recognizer(activeModel, SAMPLE_RATE.toFloat())
+            // Dedicated grammar-constrained recognizer for ultra-accurate offline "Jarvis Assemble" detection!
+            wakeRecognizer = runCatching {
+                Recognizer(activeModel, SAMPLE_RATE.toFloat(), WakePhraseMatcher.VOSK_WAKE_GRAMMAR_JSON)
+            }.getOrElse {
+                Recognizer(activeModel, SAMPLE_RATE.toFloat())
+            }
+            // Dedicated full-vocabulary recognizer for free-form offline question dictation!
+            dictationRecognizer = Recognizer(activeModel, SAMPLE_RATE.toFloat())
+
             audioRecord.startRecording()
+            activeListener.get()?.onEngineReady(currentMode.get())
 
             val buffer = ShortArray(2048)
             var lastMode = currentMode.get()
@@ -150,6 +186,7 @@ class VoskOfflineVoiceEngine(
             val accumulatedDictation = StringBuilder()
             var lastPartialText = ""
             var lastWakeTriggerMs = 0L
+            var lastLevelEmitMs = 0L
 
             while (isRunning.get() && !Thread.currentThread().isInterrupted) {
                 val read = audioRecord.read(buffer, 0, buffer.size)
@@ -158,108 +195,122 @@ class VoskOfflineVoiceEngine(
                     continue
                 }
 
-                // While JARVIS is speaking via TTS, drain mic buffer without feeding recognizer
+                // While JARVIS speaks via TTS, drain mic buffer so JARVIS never hears himself
                 if (isPaused.get()) {
+                    if (lastLevelEmitMs == 0L || System.currentTimeMillis() - lastLevelEmitMs > 180L) {
+                        lastLevelEmitMs = System.currentTimeMillis()
+                        activeListener.get()?.onMicLevel(0f)
+                    }
                     continue
+                }
+
+                val now = System.currentTimeMillis()
+                val rms = computeRms(buffer, read)
+                if (now - lastLevelEmitMs >= 90L) {
+                    lastLevelEmitMs = now
+                    val normLevel = (rms / 2400.0).toFloat().coerceIn(0f, 1f)
+                    activeListener.get()?.onMicLevel(normLevel)
                 }
 
                 val modeNow = currentMode.get()
                 if (modeNow != lastMode) {
-                    // Clean recognizer state reset when switching between wake standby & dictation
-                    recognizer.reset()
+                    wakeRecognizer.reset()
+                    dictationRecognizer.reset()
                     accumulatedDictation.setLength(0)
                     lastPartialText = ""
                     hasHeardSpeechInDictation = false
                     lastSpeechDetectedMs = 0L
-                    dictationStartMs = System.currentTimeMillis()
+                    dictationStartMs = now
+                    forceSubmitFlag.set(false)
                     lastMode = modeNow
+                    activeListener.get()?.onEngineReady(modeNow)
                 }
 
-                val rms = computeRms(buffer, read)
-                val now = System.currentTimeMillis()
-                val isFinalChunk = recognizer.acceptWaveForm(buffer, read)
-
                 if (modeNow == ListenMode.WAKE_PHRASE) {
-                    val text = if (isFinalChunk) {
-                        extractJsonField(recognizer.result, "text")
+                    val isFinal = wakeRecognizer.acceptWaveForm(buffer, read)
+                    val text = if (isFinal) {
+                        extractJsonField(wakeRecognizer.result, "text")
                     } else {
-                        extractJsonField(recognizer.partialResult, "partial")
+                        extractJsonField(wakeRecognizer.partialResult, "partial")
                     }
 
-                    if (text.isNotBlank() && now - lastWakeTriggerMs > 2200L) {
+                    if (text.isNotBlank() && now - lastWakeTriggerMs > 2000L) {
                         val match = WakePhraseMatcher.match(text)
                         if (match.matched) {
                             lastWakeTriggerMs = now
-                            recognizer.reset()
+                            wakeRecognizer.reset()
+                            dictationRecognizer.reset()
                             isPaused.set(true)
-                            listener?.onWakePhraseDetected(match.trailingCommand)
+                            activeListener.get()?.onWakePhraseDetected(match.trailingCommand)
                         }
                     }
                 } else {
-                    // COMMAND_DICTATION mode: stream partial dictation live & submit cleanly on silence!
-                    if (rms > SPEECH_RMS_THRESHOLD) {
-                        lastSpeechDetectedMs = now
-                    }
+                    // COMMAND_DICTATION mode: full-vocabulary real-time offline dictation
+                    val isFinal = dictationRecognizer.acceptWaveForm(buffer, read)
 
-                    if (isFinalChunk) {
-                        val segment = extractJsonField(recognizer.result, "text")
+                    if (isFinal) {
+                        val segment = extractJsonField(dictationRecognizer.result, "text")
                         if (segment.isNotBlank()) {
                             if (accumulatedDictation.isNotEmpty()) accumulatedDictation.append(' ')
                             accumulatedDictation.append(segment)
                             hasHeardSpeechInDictation = true
                             lastSpeechDetectedMs = now
                             lastPartialText = ""
-                            listener?.onDictationPartial(accumulatedDictation.toString())
+                            activeListener.get()?.onDictationPartial(accumulatedDictation.toString())
                         }
                     } else {
-                        val partial = extractJsonField(recognizer.partialResult, "partial")
+                        val partial = extractJsonField(dictationRecognizer.partialResult, "partial")
                         if (partial.isNotBlank() && partial != lastPartialText) {
                             lastPartialText = partial
                             hasHeardSpeechInDictation = true
                             lastSpeechDetectedMs = now
                             val combined = buildCombinedTranscript(accumulatedDictation.toString(), partial)
-                            listener?.onDictationPartial(combined)
+                            activeListener.get()?.onDictationPartial(combined)
+                        } else if (hasHeardSpeechInDictation && rms > SPEECH_RMS_THRESHOLD) {
+                            lastSpeechDetectedMs = now
                         }
                     }
 
                     val elapsedTotal = now - dictationStartMs
                     val silenceSinceSpeech = if (lastSpeechDetectedMs > 0L) now - lastSpeechDetectedMs else 0L
+                    val forcedSubmit = forceSubmitFlag.getAndSet(false)
 
                     val doneSpeaking = hasHeardSpeechInDictation && silenceSinceSpeech >= DICTATION_SILENCE_MS
                     val timedOutWithSpeech = hasHeardSpeechInDictation && elapsedTotal >= MAX_DICTATION_MS
                     val timedOutNoSpeech = !hasHeardSpeechInDictation && elapsedTotal >= NO_SPEECH_TIMEOUT_MS
 
-                    if (doneSpeaking || timedOutWithSpeech) {
-                        val tail = extractJsonField(recognizer.finalResult, "text")
+                    if (forcedSubmit || doneSpeaking || timedOutWithSpeech) {
+                        val tail = extractJsonField(dictationRecognizer.finalResult, "text")
                         val full = buildCombinedTranscript(
                             accumulatedDictation.toString(),
                             tail.ifBlank { lastPartialText }
                         )
-                        recognizer.reset()
+                        dictationRecognizer.reset()
                         accumulatedDictation.setLength(0)
                         lastPartialText = ""
                         hasHeardSpeechInDictation = false
                         isPaused.set(true)
-                        listener?.onDictationFinal(full)
+                        activeListener.get()?.onDictationFinal(full)
                     } else if (timedOutNoSpeech) {
-                        recognizer.reset()
+                        dictationRecognizer.reset()
                         accumulatedDictation.setLength(0)
                         lastPartialText = ""
                         isPaused.set(true)
-                        listener?.onDictationFinal("")
+                        activeListener.get()?.onDictationFinal("")
                     }
                 }
             }
         } catch (_: InterruptedException) {
-            // Normal clean shutdown
+            // Clean thread termination
         } catch (t: Throwable) {
             if (isRunning.get()) {
-                listener?.onEngineError("Offline voice error: ${t.message ?: "microphone interrupted"}")
+                activeListener.get()?.onEngineError("Offline voice error: ${t.message ?: "microphone interrupted"}")
             }
         } finally {
             runCatching { audioRecord.stop() }
             runCatching { audioRecord.release() }
-            runCatching { recognizer?.close() }
+            runCatching { wakeRecognizer?.close() }
+            runCatching { dictationRecognizer?.close() }
             isRunning.set(false)
         }
     }
@@ -267,7 +318,8 @@ class VoskOfflineVoiceEngine(
     private fun createAudioRecordSafe(bufferSizeBytes: Int): AudioRecord? {
         val sources = listOf(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.DEFAULT
         )
         for (source in sources) {
             try {
@@ -285,7 +337,7 @@ class VoskOfflineVoiceEngine(
             } catch (_: SecurityException) {
                 return null
             } catch (_: Throwable) {
-                // try fallback audio source
+                // try next audio source
             }
         }
         return null
@@ -293,10 +345,10 @@ class VoskOfflineVoiceEngine(
 
     companion object {
         private const val SAMPLE_RATE = 16000
-        private const val SPEECH_RMS_THRESHOLD = 420.0
-        private const val DICTATION_SILENCE_MS = 1450L
-        private const val MAX_DICTATION_MS = 14000L
-        private const val NO_SPEECH_TIMEOUT_MS = 8500L
+        private const val SPEECH_RMS_THRESHOLD = 350.0
+        private const val DICTATION_SILENCE_MS = 1600L
+        private const val MAX_DICTATION_MS = 16000L
+        private const val NO_SPEECH_TIMEOUT_MS = 9500L
 
         internal fun computeRms(buffer: ShortArray, count: Int): Double {
             if (count <= 0) return 0.0

@@ -4,6 +4,7 @@ import android.content.Context
 import com.turnedoff.app.ai.LocalRagSearchEngine
 import com.turnedoff.app.ai.OnDeviceLlmEngine
 import com.turnedoff.app.data.AppPreferences
+import com.turnedoff.app.data.Article
 import com.turnedoff.app.data.ChatMessage
 import com.turnedoff.app.data.FeedCategory
 import com.turnedoff.app.data.FeedSource
@@ -22,8 +23,16 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
-import java.net.URLEncoder
+import java.net.URI
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+
+data class CustomSourceAddResult(
+    val feedAdded: Boolean,
+    val displayName: String,
+    val articlesSaved: Int,
+    val savedAsWebpage: Boolean
+)
 
 class NewsSyncRepository(
     private val context: Context,
@@ -97,30 +106,110 @@ class NewsSyncRepository(
         )
     }
 
-    suspend fun testAndAddCustomFeed(name: String, rawUrl: String, category: FeedCategory): Result<Int> =
-        withContext(Dispatchers.IO) {
-            val validation = UrlSecurityValidator.validateHttpsUrl(rawUrl)
+    suspend fun testAndAddCustomFeed(
+        name: String,
+        rawUrl: String,
+        category: FeedCategory
+    ): Result<CustomSourceAddResult> = withContext(Dispatchers.IO) {
+        try {
+            val normalizedInput = normalizeUserUrl(rawUrl)
+            val validation = UrlSecurityValidator.validateHttpsUrl(normalizedInput)
             if (!validation.isValid || validation.normalizedUrl == null) {
-                return@withContext Result.failure(IllegalArgumentException(validation.error ?: "Invalid HTTPS URL"))
+                return@withContext Result.failure(
+                    IllegalArgumentException(validation.error ?: "Please enter a valid public HTTPS URL.")
+                )
             }
-            val safeUrl = validation.normalizedUrl
-            val xml = downloadTextCapped(safeUrl)
+            val safeUrl: String = validation.normalizedUrl
+            val downloaded = downloadTextCapped(safeUrl)
                 .getOrElse { return@withContext Result.failure(it) }
-            val parsed = RssParser.parse(xml, feedId = 0L, sourceName = name.ifBlank { "Custom Feed" }, category = category)
-            if (parsed.isEmpty()) {
-                return@withContext Result.failure(IllegalArgumentException("No RSS or Atom articles found at that URL."))
+
+            val fallbackName = name.trim().ifBlank { deriveNameFromUrl(safeUrl) }
+            val now = System.currentTimeMillis()
+
+            // 1. Try parsing the URL directly as RSS / Atom XML (crash-safe)
+            var feedUrlToSave: String = safeUrl
+            var parsedArticles = runCatching {
+                RssParser.parse(downloaded, feedId = 0L, sourceName = fallbackName, category = category, nowMillis = now)
+            }.getOrDefault(emptyList())
+
+            // 2. If it's an HTML webpage, check for RSS/Atom <link rel="alternate"> autodiscovery
+            if (parsedArticles.isEmpty()) {
+                val discoveredLinks = extractHtmlFeedLinks(downloaded, safeUrl).take(3)
+                for (feedLink in discoveredLinks) {
+                    val feedXml = downloadTextCapped(feedLink).getOrNull() ?: continue
+                    val candidateArticles = runCatching {
+                        RssParser.parse(feedXml, feedId = 0L, sourceName = fallbackName, category = category, nowMillis = now)
+                    }.getOrDefault(emptyList())
+                    if (candidateArticles.isNotEmpty()) {
+                        feedUrlToSave = feedLink
+                        parsedArticles = candidateArticles
+                        break
+                    }
+                }
             }
 
-            val feedId = db.addCustomFeed(name.ifBlank { "Custom Feed" }, safeUrl, category)
-            if (feedId == -1L) {
-                return@withContext Result.failure(IllegalArgumentException("This feed URL is already added."))
+            // 3. If RSS/Atom articles were found, save as a custom synced feed
+            if (parsedArticles.isNotEmpty()) {
+                val feedId = db.addCustomFeed(fallbackName, feedUrlToSave, category)
+                if (feedId == -1L) {
+                    // Already added: still refresh its cached articles gracefully
+                    val existing = db.getAllFeeds().firstOrNull { it.url.equals(feedUrlToSave, ignoreCase = true) }
+                    if (existing != null) {
+                        val inserted = db.upsertArticles(parsedArticles.map { it.copy(feedId = existing.id) })
+                        db.updateFeedFetchResult(existing.id, now, null)
+                        prefs.setLastSyncTimestamp(now)
+                        return@withContext Result.success(
+                            CustomSourceAddResult(
+                                feedAdded = true,
+                                displayName = existing.name,
+                                articlesSaved = inserted,
+                                savedAsWebpage = false
+                            )
+                        )
+                    }
+                    return@withContext Result.failure(IllegalArgumentException("This feed URL is already added."))
+                }
+                val linkedArticles = parsedArticles.map { it.copy(feedId = feedId) }
+                val inserted = db.upsertArticles(linkedArticles)
+                db.updateFeedFetchResult(feedId, now, null)
+                prefs.setLastSyncTimestamp(now)
+                return@withContext Result.success(
+                    CustomSourceAddResult(
+                        feedAdded = true,
+                        displayName = fallbackName,
+                        articlesSaved = inserted,
+                        savedAsWebpage = false
+                    )
+                )
             }
-            val linkedArticles = parsed.map { it.copy(feedId = feedId) }
-            val inserted = db.upsertArticles(linkedArticles)
-            db.updateFeedFetchResult(feedId, System.currentTimeMillis(), null)
-            prefs.setLastSyncTimestamp(System.currentTimeMillis())
-            Result.success(inserted)
+
+            // 4. Not an RSS/Atom feed -> save the webpage itself directly into the Offline Knowledge Vault!
+            val pageArticle = extractWebpageArticle(
+                html = downloaded,
+                url = safeUrl,
+                preferredName = name.trim(),
+                category = category,
+                nowMillis = now
+            ) ?: return@withContext Result.failure(
+                IllegalArgumentException("No readable RSS feed or webpage text was found at that URL.")
+            )
+
+            db.upsertArticles(listOf(pageArticle))
+            prefs.setLastSyncTimestamp(now)
+            Result.success(
+                CustomSourceAddResult(
+                    feedAdded = false,
+                    displayName = pageArticle.title,
+                    articlesSaved = 1,
+                    savedAsWebpage = true
+                )
+            )
+        } catch (t: Throwable) {
+            Result.failure(
+                IllegalStateException(t.message?.takeIf { it.isNotBlank() } ?: "Could not load that URL safely.", t)
+            )
         }
+    }
 
     suspend fun flushQueuedQueries(): Int = withContext(Dispatchers.IO) {
         val count = processPendingQueueInternal()
@@ -234,8 +323,8 @@ class NewsSyncRepository(
         return try {
             val request = Request.Builder()
                 .url(httpsUrl)
-                .header("User-Agent", "turnedoff-android/1.0 (+offline-first-rss)")
-                .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml")
+                .header("User-Agent", "turnedoff-android/1.3 (+offline-first-knowledge)")
+                .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.9, */*;q=0.5")
                 .build()
 
             client.newCall(request).execute().use { response ->
@@ -274,5 +363,93 @@ class NewsSyncRepository(
 
     companion object {
         private const val MAX_FEED_BYTES = 2 * 1024 * 1024 // 2 MB strict safety cap per feed
+        private val linkTagRegex = Regex("<link\\b[^>]*>", RegexOption.IGNORE_CASE)
+        private val attrRegex = Regex("([a-zA-Z0-9_-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))")
+        private val titleTagRegex = Regex("<title[^>]*>([\\s\\S]*?)</title>", RegexOption.IGNORE_CASE)
+        private val headTagRegex = Regex("<head[^>]*>[\\s\\S]*?</head>", RegexOption.IGNORE_CASE)
+        private val chromeTagRegex = Regex("<(nav|header|footer|aside|form|svg)[^>]*>[\\s\\S]*?</\\1>", RegexOption.IGNORE_CASE)
+
+        fun normalizeUserUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return ""
+            return if (!trimmed.contains("://")) "https://$trimmed" else trimmed
+        }
+
+        fun deriveNameFromUrl(url: String): String {
+            val host = runCatching { URI(url).host }.getOrNull().orEmpty()
+                .removePrefix("www.")
+                .trim()
+            return host.ifBlank { "Saved Source" }
+        }
+
+        fun extractHtmlFeedLinks(html: String, baseUrl: String): List<String> {
+            if (html.isBlank()) return emptyList()
+            val baseUri = runCatching { URI(baseUrl) }.getOrNull() ?: return emptyList()
+            val results = linkedSetOf<String>()
+
+            for (match in linkTagRegex.findAll(html.take(64_000))) {
+                val tag = match.value
+                val attrs = mutableMapOf<String, String>()
+                for (attrMatch in attrRegex.findAll(tag)) {
+                    val key = attrMatch.groupValues[1].lowercase(Locale.US)
+                    val value = attrMatch.groupValues[2]
+                        .ifEmpty { attrMatch.groupValues[3] }
+                        .ifEmpty { attrMatch.groupValues[4] }
+                    attrs[key] = value.trim()
+                }
+                val rel = attrs["rel"].orEmpty().lowercase(Locale.US)
+                val type = attrs["type"].orEmpty().lowercase(Locale.US)
+                val href = attrs["href"].orEmpty()
+                if (href.isBlank()) continue
+
+                val isFeedLink = rel.contains("alternate") &&
+                    (type.contains("rss+xml") || type.contains("atom+xml") || type == "text/xml" || type == "application/xml")
+                if (!isFeedLink) continue
+
+                val resolved = runCatching { baseUri.resolve(href).toString() }.getOrNull() ?: continue
+                val validated = UrlSecurityValidator.validateHttpsUrl(resolved)
+                if (validated.isValid && validated.normalizedUrl != null) {
+                    results += validated.normalizedUrl
+                }
+            }
+            return results.toList()
+        }
+
+        fun extractWebpageArticle(
+            html: String,
+            url: String,
+            preferredName: String,
+            category: FeedCategory,
+            nowMillis: Long = System.currentTimeMillis()
+        ): Article? {
+            if (html.isBlank()) return null
+            val rawTitle = titleTagRegex.find(html)?.groupValues?.getOrNull(1)
+            val cleanTitle = HtmlSanitizer.toPlainText(rawTitle, maxLength = 240)
+                .ifBlank { preferredName.ifBlank { deriveNameFromUrl(url) } }
+
+            val bodyOnly = html
+                .replace(headTagRegex, " ")
+                .replace(chromeTagRegex, " ")
+            val cleanBody = HtmlSanitizer.toPlainText(bodyOnly, maxLength = 8000)
+                .ifBlank { HtmlSanitizer.toPlainText(html, maxLength = 8000) }
+            if (cleanBody.length < 24) return null
+
+            val sourceName = preferredName.ifBlank { deriveNameFromUrl(url) }
+            val summary = HtmlSanitizer.summarizeSnippet(cleanBody, maxChars = 320)
+            val hashInput = "${cleanTitle.lowercase(Locale.US)}|${url.lowercase(Locale.US)}"
+
+            return Article(
+                feedId = 0L,
+                title = cleanTitle,
+                summary = summary,
+                content = cleanBody,
+                url = url,
+                sourceName = sourceName,
+                category = category,
+                publishedAt = nowMillis,
+                syncedAt = nowMillis,
+                contentHash = UrlSecurityValidator.sha256Hex(hashInput)
+            )
+        }
     }
 }
