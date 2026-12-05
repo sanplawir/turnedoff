@@ -17,6 +17,7 @@ import com.turnedoff.app.voice.JarvisDeviceCommandExecutor
 import com.turnedoff.app.voice.JarvisSpeaker
 import com.turnedoff.app.voice.MediaAction
 import com.turnedoff.app.voice.OfflineVoiceModelManager
+import com.turnedoff.app.voice.SpokenTextNormalizer
 import com.turnedoff.app.voice.SystemPanel
 import com.turnedoff.app.voice.VoskOfflineVoiceEngine
 import com.turnedoff.app.voice.WakePhraseMatcher
@@ -404,5 +405,61 @@ class JarvisEngineAndVoiceTest {
         val matched = JarvisDeviceCommandExecutor.findBestAppMatch("you tube", mockInstalled)
         assertNotNull(matched)
         assertEquals("com.google.android.youtube", matched!!.first)
+    }
+
+    @Test
+    fun understandsNaturalHumanSpeechNormalizesSpokenTimesAndParsesLlmActionTags() {
+        // Exact real-world phrasing reported by user (both digits and spoken words!)
+        assertEquals(
+            DeviceCommand.SetAlarm(7, 0, null),
+            JarvisDeviceCommandExecutor.parseCommand("set an alarm for 7 in the morning")
+        )
+        assertEquals(
+            DeviceCommand.SetAlarm(7, 0, null),
+            JarvisDeviceCommandExecutor.parseCommand("set an alarm for seven in the morning")
+        )
+        assertEquals(
+            DeviceCommand.SetAlarm(6, 30, null),
+            JarvisDeviceCommandExecutor.parseCommand("hey jarvis can you wake me up at half past six tomorrow morning")
+        )
+        assertEquals(
+            DeviceCommand.SetAlarm(20, 0, null),
+            JarvisDeviceCommandExecutor.parseCommand("could you please put an alarm for eight at night")
+        )
+        assertEquals(
+            DeviceCommand.SetTimer(300, null),
+            JarvisDeviceCommandExecutor.parseCommand("can you set a five minute timer")
+        )
+        assertEquals(
+            DeviceCommand.SetTimer(150, null),
+            JarvisDeviceCommandExecutor.parseCommand("timer for two minutes and thirty seconds")
+        )
+        assertEquals(
+            DeviceCommand.SearchYouTube("cooking videos"),
+            JarvisDeviceCommandExecutor.parseCommand("hey jarvis i wanna watch cooking videos on you tube")
+        )
+        assertEquals(
+            DeviceCommand.OpenApp("youtube"),
+            JarvisDeviceCommandExecutor.parseCommand("can you open you tube for me")
+        )
+
+        // SpokenTextNormalizer repairs phonetic ASR slips & clock idioms
+        assertTrue(SpokenTextNormalizer.normalize("open spot if i").contains("Spotify"))
+        assertTrue(SpokenTextNormalizer.normalize("quarter to eight").contains("7:45"))
+
+        // Layer 2 LLM semantic action tag parsing & stripping
+        assertEquals(
+            DeviceCommand.SetAlarm(7, 0, null),
+            JarvisDeviceCommandExecutor.parseLlmActionTag("[[ACTION:SET_ALARM|07:00]]")
+        )
+        assertEquals(
+            DeviceCommand.SearchYouTube("pasta recipes"),
+            JarvisDeviceCommandExecutor.parseLlmActionTag("[[ACTION:YOUTUBE_SEARCH|pasta recipes]]")
+        )
+        assertEquals(
+            DeviceCommand.Flashlight(true),
+            JarvisDeviceCommandExecutor.parseLlmActionTag("[[ACTION:FLASHLIGHT|ON]]")
+        )
+        assertEquals("Hello world", JarvisDeviceCommandExecutor.stripActionTags("Hello [[ACTION:CAMERA]] world"))
     }
 }

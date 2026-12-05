@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://sanplawir.github.io/turnedoff/"><strong>Download Website</strong></a> ·
-  <a href="https://github.com/sanplawir/turnedoff/releases/download/v1.4.0/turnedoff-arm64.apk"><strong>Direct APK Download (v1.4.0 · 14.9 MB)</strong></a> ·
+  <a href="https://github.com/sanplawir/turnedoff/releases/download/v1.5.0/turnedoff-arm64.apk"><strong>Direct APK Download (v1.5.0 · 14.9 MB)</strong></a> ·
   <a href="SECURITY.md"><strong>Security Policy</strong></a>
 </p>
 
@@ -19,8 +19,10 @@
 
 ## Key Features
 
-- **Wake-Gated JARVIS Device Control (Permission-Only):** Opt-in toggle in the **JARVIS** tab. Only runs **after** you summon the floating JARVIS popup with `"Jarvis Assemble"`—command `"Open YouTube"`, `"Search lofi beats on YouTube"`, `"Search on Google/Spotify/Maps"`, `"Turn on/off flashlight"`, `"Set a timer for 5 minutes"`, `"Set an alarm for 7:30 AM"`, `"Pause music"`, or `"Open Wi-Fi settings"`.
-- **100% True Offline & Online JARVIS Voice Control ("Jarvis Assemble"):** Embedded **Vosk (`0.3.75`) + `AudioRecord`** streaming speech engine (`~41 MB` one-time offline voice pack) with dedicated **Grammar Mode** for crisp wake detection, full-vocabulary dictation, local offline TTS voice locking (zero Wi-Fi TTS stalls), hard 4s online lookup timeouts, live microphone level meter, 1-tap Send button, and a draggable floating robot orb with synchronized live speaking subtitles.
+- **Smart Neural Hybrid Voice + Natural Device Control:**
+  - **24/7 Offline Wake Word (`"Jarvis Assemble"`):** Embedded **Vosk Grammar Mode** runs silently in the background with zero beeps.
+  - **High-Accuracy Neural Dictation:** Releases Vosk's `AudioRecord` cleanly after wake so **Google / Android On-Device Neural Speech** transcribes naturally in real time—with automatic seamless fallback to embedded Vosk in Airplane Mode if the device's offline Google pack isn't installed.
+  - **2-Layer Natural Human Intent Engine (`SpokenTextNormalizer` + Qwen 2.5 Semantic Action Tags):** Only runs **after** summoning JARVIS via `"Jarvis Assemble"` (and enabling the opt-in **Allow JARVIS Device Control** toggle). Understands natural human speech like `"set an alarm for 7 in the morning"`, `"wake me up at half past six tomorrow morning"`, `"five minute timer"`, `"i wanna watch cooking videos on YouTube"`, `"open Spotify"`, `"turn on flashlight"`, `"pause music"`, and `"open Wi-Fi settings"`.
 - **Automatic On-Device Model Detection:** Automatically scans app storage, Downloads, Documents, and MediaStore for existing `.task` / `.bin` / `.litertlm` LLM models (plus a Scoped-Storage-safe folder scanner) and auto-activates your best local model without requiring re-downloads.
 - **Unrestricted Q&A + Instant Math & Auto-Learning Vault:**
   - Deterministic zero-hallucination local math (`1 + 1`, percentages, `sqrt`), local clock/date, and greetings out of the box.
@@ -38,15 +40,15 @@
 
 ## Optimization & Size Breakdown
 
-The signed release APK (`turnedoff-arm64.apk`) is optimized to **14.92 MB** (`15,645,523` bytes) with zero bloat:
+The signed release APK (`turnedoff-arm64.apk`) is optimized to **14.93 MB** (`15,652,324` bytes) with zero bloat:
 - R8 code minification + resource shrinking + resource optimization enabled.
 - Single `classes.dex` using native `SQLiteOpenHelper` + FTS5 and custom vector Compose icons (no heavy ORM or icon-pack bloat).
 - Single `arm64-v8a` ABI filter with compressed JNI packaging (`libllm_inference_engine_jni.so` `9.78 MB` + `libvosk.so` `3.11 MB` + `libjnidispatch.so` `40 KB`).
 
-## Release Verification (v1.4.0)
+## Release Verification (v1.5.0)
 
 - **File:** `turnedoff-arm64.apk`
-- **SHA-256:** `acc0de712354e10ec156fd4678c877b2329ae2e2c62106c2efb935b9a745941f`
+- **SHA-256:** `064fd5addb1649295dc5a8825f8a155705acfafcca2a47ee0c7bba8287a36415`
 - **Signing:** 4096-bit RSA, APK Signature Scheme v2 + v3
 
 ## Security & Privacy

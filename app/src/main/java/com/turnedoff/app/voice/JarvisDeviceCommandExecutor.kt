@@ -56,6 +56,10 @@ data class DeviceCommandResult(
  *   via "Jarvis Assemble" (never from passive background standby or unprompted LLM output).
  * - Strictly checks [deviceControlPermitted] (user's explicit Device Control toggle) before
  *   executing any app launch, search, or device action.
+ * - Supports TWO understanding layers:
+ *   Layer 1: Natural-language NLU + SpokenTextNormalizer ("set an alarm for 7 in the morning",
+ *            "i wanna watch funny cats on youtube", "give me a 5 minute timer", etc.).
+ *   Layer 2: Semantic [[ACTION:...]] tag extraction from the on-device LLM for indirect phrasing.
  */
 class JarvisDeviceCommandExecutor(private val context: Context) {
 
@@ -112,7 +116,6 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             }
         }
 
-        // Fallback to well-known package names directly if launcher query was filtered on OEM ROM
         val knownPkg = KNOWN_APP_PACKAGES[cleanQuery.lowercase(Locale.US)]
         if (knownPkg != null) {
             val launchIntent = pm.getLaunchIntentForPackage(knownPkg)?.apply {
@@ -132,7 +135,6 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
     private fun executeYouTubeSearch(query: String): DeviceCommandResult {
         val cleaned = query.trim()
         val encoded = URLEncoder.encode(cleaned, "UTF-8")
-        // 1. Prefer native YouTube app search intent if YouTube is installed
         val ytAppIntent = Intent(Intent.ACTION_SEARCH).apply {
             setPackage("com.google.android.youtube")
             putExtra("query", cleaned)
@@ -140,7 +142,6 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
         }
         val launchedApp = runCatching { context.startActivity(ytAppIntent) }.isSuccess
 
-        // 2. Fallback to HTTPS YouTube results URL (automatically handled by YouTube app or browser)
         val launched = launchedApp || runCatching {
             val webIntent = Intent(
                 Intent.ACTION_VIEW,
@@ -263,7 +264,7 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
         }
         return if (runCatching { context.startActivity(intent) }.isSuccess) {
             val pretty = formatDuration(safeSec)
-            val msg = "Setting a timer for $pretty."
+            val msg = "Opening Clock to set a timer for $pretty."
             DeviceCommandResult(executed = true, displayMessage = msg, spokenMessage = msg)
         } else {
             val msg = "No clock app was found to set a timer."
@@ -390,72 +391,86 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             "tik tok" to "tiktok"
         )
 
-        private val SPOKEN_NUMBERS = mapOf(
-            "one" to 1, "two" to 2, "three" to 3, "four" to 4, "five" to 5,
-            "six" to 6, "seven" to 7, "eight" to 8, "nine" to 9, "ten" to 10,
-            "eleven" to 11, "twelve" to 12, "fifteen" to 15, "twenty" to 20,
-            "thirty" to 30, "forty" to 40, "forty five" to 45, "fifty" to 50, "sixty" to 60
+        private val conversationalPrefixRegex = Regex(
+            "^(?:(?:hey|ok|okay|hi)\\s+)?(?:jarvis[,]?\\s+)?(?:(?:can|could|would|will)\\s+you\\s+|i\\s+(?:want|need)\\s+(?:you\\s+)?to\\s+|i\\s+wanna\\s+|go\\s+ahead\\s+and\\s+|please\\s+)+",
+            RegexOption.IGNORE_CASE
         )
 
         private val youtubeSearchRegex1 = Regex(
-            "^(?:please\\s+)?(?:search|find|look up|play|watch)\\s+(?:for\\s+)?(.+?)\\s+(?:on|in)\\s+(?:you\\s?tube|yt)\\b.*$",
+            "^(?:search|find|look\\s+up|play|watch|pull\\s+up|show\\s+me)\\s+(?:for\\s+)?(.+?)\\s+(?:on|in)\\s+(?:youtube|yt)\\b.*$",
             RegexOption.IGNORE_CASE
         )
         private val youtubeSearchRegex2 = Regex(
-            "^(?:please\\s+)?(?:you\\s?tube|yt)\\s+(?:search|play|find)\\s+(?:for\\s+)?(.+)$",
+            "^(?:youtube|yt)\\s+(?:search|play|find)\\s+(?:for\\s+)?(.+)$",
             RegexOption.IGNORE_CASE
         )
         private val youtubeSearchRegex3 = Regex(
-            "^(?:please\\s+)?(?:open|go to)\\s+(?:you\\s?tube|yt)\\s+(?:and\\s+)?(?:search|play|find)\\s+(?:for\\s+)?(.+)$",
+            "^(?:open|go\\s+to)\\s+(?:youtube|yt)\\s+(?:and\\s+)?(?:search|play|find|watch)\\s+(?:for\\s+)?(.+)$",
             RegexOption.IGNORE_CASE
         )
         private val googleSearchRegex1 = Regex(
-            "^(?:please\\s+)?(?:search|look up|find)\\s+(?:for\\s+)?(.+?)\\s+(?:on|in)\\s+(?:google|the web|internet|browser)\\b.*$",
+            "^(?:search|look\\s+up|find)\\s+(?:for\\s+)?(.+?)\\s+(?:on|in)\\s+(?:google|the\\s+web|internet|browser)\\b.*$",
             RegexOption.IGNORE_CASE
         )
         private val googleSearchRegex2 = Regex(
-            "^(?:please\\s+)?google\\s+(.+)$",
+            "^google\\s+(.+)$",
             RegexOption.IGNORE_CASE
         )
         private val spotifySearchRegex = Regex(
-            "^(?:please\\s+)?(?:search|play|find)\\s+(?:for\\s+)?(.+?)\\s+(?:on|in)\\s+spotify\\b.*$",
+            "^(?:search|play|find|put\\s+on)\\s+(?:for\\s+)?(.+?)\\s+(?:on|in)\\s+spotify\\b.*$",
             RegexOption.IGNORE_CASE
         )
         private val mapsSearchRegex = Regex(
-            "^(?:please\\s+)?(?:(?:search|find)\\s+(.+?)\\s+(?:on|in)\\s+(?:google\\s+)?maps|(?:navigate|directions)\\s+to\\s+(.+))$",
+            "^(?:(?:search|find)\\s+(.+?)\\s+(?:on|in)\\s+(?:google\\s+)?maps|(?:navigate|directions|take\\s+me)\\s+to\\s+(.+))$",
             RegexOption.IGNORE_CASE
         )
         private val flashlightOnRegex = Regex(
-            "^(?:please\\s+)?(?:turn\\s+on|enable|switch\\s+on)\\s+(?:the\\s+|my\\s+)?(?:flashlight|torch)|^(?:flashlight|torch)\\s+on$",
+            "(?:turn\\s+on|enable|switch\\s+on|open|activate)\\s+(?:the\\s+|my\\s+)?(?:flashlight|torch)|^(?:flashlight|torch)\\s+on$",
             RegexOption.IGNORE_CASE
         )
         private val flashlightOffRegex = Regex(
-            "^(?:please\\s+)?(?:turn\\s+off|disable|switch\\s+off)\\s+(?:the\\s+|my\\s+)?(?:flashlight|torch)|^(?:flashlight|torch)\\s+off$",
-            RegexOption.IGNORE_CASE
-        )
-        private val timerRegex = Regex(
-            "^(?:please\\s+)?(?:set\\s+(?:a\\s+)?)?timer\\s+(?:for\\s+)?([a-z0-9]+)\\s*(second|seconds|sec|minute|minutes|min|hour|hours|hr|hrs)\\b.*$",
-            RegexOption.IGNORE_CASE
-        )
-        private val alarmRegex = Regex(
-            "^(?:please\\s+)?(?:set\\s+(?:an\\s+)?alarm|wake\\s+me\\s+up)\\s+(?:for|at)\\s+(\\d{1,2})(?::(\\d{2})|\\s+(\\d{2}))?\\s*(am|pm|a\\.m\\.|p\\.m\\.)?\\b.*$",
+            "(?:turn\\s+off|disable|switch\\s+off|close|kill|stop)\\s+(?:the\\s+|my\\s+)?(?:flashlight|torch)|^(?:flashlight|torch)\\s+off$",
             RegexOption.IGNORE_CASE
         )
         private val openAppRegex = Regex(
-            "^(?:please\\s+)?(?:open|launch|start)\\s+(?:the\\s+|my\\s+)?(.+?)(?:\\s+app)?$",
+            "^(?:open|launch|start|pull\\s+up|go\\s+to)\\s+(?:the\\s+|my\\s+)?(.+?)(?:\\s+app)?(?:\\s+for\\s+me)?$",
             RegexOption.IGNORE_CASE
         )
 
+        private val alarmIntentCueRegex = Regex(
+            "\\b(alarm|wake\\s+me|wake\\s+up)\\b",
+            RegexOption.IGNORE_CASE
+        )
+        private val timerIntentCueRegex = Regex(
+            "\\b(timer|countdown|count\\s+down)\\b",
+            RegexOption.IGNORE_CASE
+        )
+        private val timeExtractRegex = Regex(
+            "(?:\\b(?:at|for|by|to)\\s+)?(\\d{1,2})(?::(\\d{2})|\\s+(\\d{2}))?\\s*(am|pm|a\\.m\\.|p\\.m\\.|in\\s+the\\s+morning|tomorrow\\s+morning|this\\s+morning|morning|in\\s+the\\s+afternoon|afternoon|in\\s+the\\s+evening|evening|at\\s+night|tonight|night)?",
+            RegexOption.IGNORE_CASE
+        )
+        private val durationUnitRegex = Regex(
+            "(\\d+(?:\\.\\d+)?)\\s*(hours?|hrs?|hr|minutes?|mins?|min|seconds?|secs?|sec)\\b",
+            RegexOption.IGNORE_CASE
+        )
+        private val actionTagRegex = Regex(
+            "\\[\\[ACTION:([A-Z_]+)(?:\\|([^\\]]*))?]]"
+        )
+
         /**
-         * Parses an explicit user command spoken AFTER summoning JARVIS.
+         * Layer 1 Natural-Language Command Parser.
+         * Normalizes spoken numbers, times, and phonetic slips BEFORE matching human intents.
          * Returns null for normal questions so JARVIS answers them with AI normally.
          */
         fun parseCommand(rawSpoken: String): DeviceCommand? {
-            val text = rawSpoken
+            val normalized = SpokenTextNormalizer.normalize(rawSpoken)
                 .replace(Regex("[.!?]+$"), "")
                 .replace(Regex("\\s+"), " ")
                 .trim()
-            if (text.length < 3) return null
+            if (normalized.length < 3) return null
+
+            val stripped = normalized.replace(conversationalPrefixRegex, "").trim()
+            val text = stripped.ifBlank { normalized }
             val lower = text.lowercase(Locale.US)
 
             // 1. In-app search commands (check before generic "open <app>")
@@ -473,7 +488,7 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             }
             mapsSearchRegex.matchEntire(text)?.let { m ->
                 val target = m.groupValues.getOrNull(1).orEmpty().ifBlank { m.groupValues.getOrNull(2).orEmpty() }.trim()
-                if (target.isNotBlank()) return DeviceCommand.SearchMaps(target)
+                if (target.isNotBlank() && !isAppNameOnly(target)) return DeviceCommand.SearchMaps(target)
             }
             googleSearchRegex1.matchEntire(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }?.let {
                 return DeviceCommand.SearchGoogle(it)
@@ -486,52 +501,41 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             if (flashlightOnRegex.containsMatchIn(lower)) return DeviceCommand.Flashlight(turnOn = true)
             if (flashlightOffRegex.containsMatchIn(lower)) return DeviceCommand.Flashlight(turnOn = false)
 
-            // 3. Timer & Alarm
-            timerRegex.matchEntire(text)?.let { m ->
-                val rawNum = m.groupValues[1].lowercase(Locale.US)
-                val unit = m.groupValues[2].lowercase(Locale.US)
-                val amount = rawNum.toIntOrNull() ?: SPOKEN_NUMBERS[rawNum]
-                if (amount != null && amount > 0) {
-                    val mult = when {
-                        unit.startsWith("h") -> 3600
-                        unit.startsWith("m") -> 60
-                        else -> 1
-                    }
-                    return DeviceCommand.SetTimer(amount * mult, null)
-                }
-            }
-            alarmRegex.matchEntire(text)?.let { m ->
-                var hour = m.groupValues[1].toIntOrNull() ?: return@let
-                val min = m.groupValues[2].ifBlank { m.groupValues[3] }.toIntOrNull() ?: 0
-                val meridiem = m.groupValues[4].lowercase(Locale.US).replace(".", "")
-                if (meridiem == "pm" && hour in 1..11) hour += 12
-                if (meridiem == "am" && hour == 12) hour = 0
-                if (hour in 0..23 && min in 0..59) {
-                    return DeviceCommand.SetAlarm(hour, min, null)
+            // 3. Natural Alarm parsing ("set an alarm for 7 in the morning", "wake me up at 6 30 tomorrow morning")
+            if (alarmIntentCueRegex.containsMatchIn(lower) && !lower.startsWith("what ") && !lower.startsWith("why ") && !lower.startsWith("how ")) {
+                extractAlarmTime(text)?.let { (h24, min) ->
+                    return DeviceCommand.SetAlarm(h24, min, null)
                 }
             }
 
-            // 4. Media controls
+            // 4. Natural Timer parsing ("set a timer for 5 minutes", "give me a 2 minute 30 second timer")
+            if (timerIntentCueRegex.containsMatchIn(lower) && !lower.startsWith("what ") && !lower.startsWith("why ") && !lower.startsWith("how ")) {
+                extractTimerSeconds(text)?.let { secs ->
+                    return DeviceCommand.SetTimer(secs, null)
+                }
+            }
+
+            // 5. Media controls
             when {
-                lower in setOf("pause music", "pause media", "pause song", "stop music") ->
+                lower in setOf("pause music", "pause media", "pause song", "stop music", "pause the music", "stop the music", "pause the song") ->
                     return DeviceCommand.MediaControl(MediaAction.PAUSE)
-                lower in setOf("play music", "resume music", "resume media", "continue music") ->
+                lower in setOf("play music", "resume music", "resume media", "continue music", "play the music", "resume the music") ->
                     return DeviceCommand.MediaControl(MediaAction.PLAY)
-                lower in setOf("next song", "next track", "skip song", "skip track") ->
+                lower in setOf("next song", "next track", "skip song", "skip track", "skip this song", "next music") ->
                     return DeviceCommand.MediaControl(MediaAction.NEXT)
-                lower in setOf("previous song", "previous track", "last song", "go back track") ->
+                lower in setOf("previous song", "previous track", "last song", "go back track", "previous music") ->
                     return DeviceCommand.MediaControl(MediaAction.PREVIOUS)
             }
 
-            // 5. System quick panels & settings
+            // 6. System quick panels & settings
             when {
                 lower.contains("wi-fi") || lower.contains("wifi") -> {
-                    if (lower.startsWith("open ") || lower.startsWith("turn ") || lower.startsWith("toggle ") || lower.startsWith("show ")) {
+                    if (lower.startsWith("open ") || lower.startsWith("turn ") || lower.startsWith("toggle ") || lower.startsWith("show ") || lower.startsWith("check ")) {
                         return DeviceCommand.OpenSystemPanel(SystemPanel.WIFI)
                     }
                 }
                 lower.contains("bluetooth") -> {
-                    if (lower.startsWith("open ") || lower.startsWith("turn ") || lower.startsWith("toggle ") || lower.startsWith("show ")) {
+                    if (lower.startsWith("open ") || lower.startsWith("turn ") || lower.startsWith("toggle ") || lower.startsWith("show ") || lower.startsWith("check ")) {
                         return DeviceCommand.OpenSystemPanel(SystemPanel.BLUETOOTH)
                     }
                 }
@@ -547,14 +551,14 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
                     return DeviceCommand.OpenCamera
             }
 
-            // 6. Generic "open <app>" / "launch <app>"
+            // 7. Generic "open <app>" / "launch <app>" / "go to <app>"
             openAppRegex.matchEntire(text)?.let { m ->
                 val rawApp = m.groupValues[1].trim()
-                // Ignore conceptual questions like "open source software" or overly long sentences
                 val wordCount = rawApp.split(Regex("\\s+")).size
                 if (rawApp.isNotBlank() && wordCount <= 4 && !rawApp.contains("?")) {
-                    val normalized = APP_ALIASES[rawApp.lowercase(Locale.US)] ?: rawApp
-                    return DeviceCommand.OpenApp(normalized)
+                    val lowerApp = rawApp.lowercase(Locale.US)
+                    val normalizedApp = APP_ALIASES[lowerApp] ?: lowerApp
+                    return DeviceCommand.OpenApp(normalizedApp)
                 }
             }
 
@@ -562,8 +566,112 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
         }
 
         /**
-         * Fuzzy app-name matcher against installed launcher apps (packageName -> displayLabel).
+         * Layer 2 Semantic LLM Action Tag parser.
+         * Allows the local LLM (Qwen 2.5) to translate indirect/creative human requests
+         * into a verified device command when summoned with Device Control enabled.
          */
+        fun parseLlmActionTag(llmResponse: String): DeviceCommand? {
+            val match = actionTagRegex.find(llmResponse) ?: return null
+            val action = match.groupValues[1].uppercase(Locale.US)
+            val arg = match.groupValues.getOrNull(2)?.trim().orEmpty()
+
+            return when (action) {
+                "OPEN_APP" -> arg.takeIf { it.isNotBlank() }?.let { DeviceCommand.OpenApp(it) }
+                "YOUTUBE_SEARCH" -> arg.takeIf { it.isNotBlank() }?.let { DeviceCommand.SearchYouTube(it) }
+                "GOOGLE_SEARCH" -> arg.takeIf { it.isNotBlank() }?.let { DeviceCommand.SearchGoogle(it) }
+                "SPOTIFY_SEARCH" -> arg.takeIf { it.isNotBlank() }?.let { DeviceCommand.SearchSpotify(it) }
+                "MAPS_SEARCH" -> arg.takeIf { it.isNotBlank() }?.let { DeviceCommand.SearchMaps(it) }
+                "FLASHLIGHT" -> when (arg.uppercase(Locale.US)) {
+                    "ON", "TRUE" -> DeviceCommand.Flashlight(true)
+                    "OFF", "FALSE" -> DeviceCommand.Flashlight(false)
+                    else -> null
+                }
+                "SET_ALARM" -> {
+                    val parts = arg.split(":")
+                    val h = parts.getOrNull(0)?.trim()?.toIntOrNull()
+                    val m = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
+                    if (h != null && h in 0..23 && m in 0..59) DeviceCommand.SetAlarm(h, m, null) else null
+                }
+                "SET_TIMER" -> {
+                    val secs = arg.toIntOrNull()
+                    if (secs != null && secs in 1..86400) DeviceCommand.SetTimer(secs, null) else null
+                }
+                "MEDIA" -> when (arg.uppercase(Locale.US)) {
+                    "PLAY" -> DeviceCommand.MediaControl(MediaAction.PLAY)
+                    "PAUSE" -> DeviceCommand.MediaControl(MediaAction.PAUSE)
+                    "NEXT" -> DeviceCommand.MediaControl(MediaAction.NEXT)
+                    "PREVIOUS" -> DeviceCommand.MediaControl(MediaAction.PREVIOUS)
+                    else -> null
+                }
+                "SETTINGS" -> when (arg.uppercase(Locale.US)) {
+                    "WIFI" -> DeviceCommand.OpenSystemPanel(SystemPanel.WIFI)
+                    "BLUETOOTH" -> DeviceCommand.OpenSystemPanel(SystemPanel.BLUETOOTH)
+                    "SOUND" -> DeviceCommand.OpenSystemPanel(SystemPanel.SOUND)
+                    "DISPLAY" -> DeviceCommand.OpenSystemPanel(SystemPanel.DISPLAY)
+                    "BATTERY" -> DeviceCommand.OpenSystemPanel(SystemPanel.BATTERY)
+                    else -> DeviceCommand.OpenSystemPanel(SystemPanel.SETTINGS)
+                }
+                "CAMERA" -> DeviceCommand.OpenCamera
+                else -> null
+            }
+        }
+
+        fun stripActionTags(text: String): String {
+            return text.replace(actionTagRegex, "").replace(Regex("\\s+"), " ").trim()
+        }
+
+        private fun isAppNameOnly(target: String): Boolean {
+            val lower = target.lowercase(Locale.US)
+            return lower in KNOWN_APP_PACKAGES || lower in APP_ALIASES
+        }
+
+        internal fun extractAlarmTime(normalizedText: String): Pair<Int, Int>? {
+            val lower = normalizedText.lowercase(Locale.US)
+            val m = timeExtractRegex.find(lower) ?: return null
+            var hour = m.groupValues[1].toIntOrNull() ?: return null
+            val minRaw = m.groupValues[2].ifBlank { m.groupValues[3] }
+            val minute = minRaw.toIntOrNull() ?: 0
+            val periodCue = (m.groupValues[4].ifBlank { lower }).lowercase(Locale.US).replace(".", "")
+
+            val isPm = periodCue.contains("pm") ||
+                periodCue.contains("afternoon") ||
+                periodCue.contains("evening") ||
+                periodCue.contains("night") ||
+                periodCue.contains("tonight")
+            val isAm = periodCue.contains("am") || periodCue.contains("morning")
+
+            if (isPm && hour in 1..11) hour += 12
+            if (isAm && hour == 12) hour = 0
+            if (hour !in 0..23 || minute !in 0..59) return null
+            return hour to minute
+        }
+
+        internal fun extractTimerSeconds(normalizedText: String): Int? {
+            var totalSeconds = 0
+            var matchedAny = false
+            for (m in durationUnitRegex.findAll(normalizedText)) {
+                val qty = m.groupValues[1].toDoubleOrNull() ?: continue
+                val unit = m.groupValues[2].lowercase(Locale.US)
+                val mult = when {
+                    unit.startsWith("h") -> 3600.0
+                    unit.startsWith("m") -> 60.0
+                    else -> 1.0
+                }
+                totalSeconds += (qty * mult).toInt()
+                matchedAny = true
+            }
+            // Also catch "half a minute" / "half an hour"
+            val lower = normalizedText.lowercase(Locale.US)
+            if (lower.contains("half a minute") || lower.contains("half minute")) {
+                totalSeconds += 30
+                matchedAny = true
+            } else if (lower.contains("half an hour") || lower.contains("half hour")) {
+                totalSeconds += 1800
+                matchedAny = true
+            }
+            return if (matchedAny && totalSeconds > 0) totalSeconds else null
+        }
+
         fun findBestAppMatch(
             appQuery: String,
             installedApps: List<Pair<String, String>>
@@ -573,25 +681,21 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             val compactQuery = query.replace(Regex("[^a-z0-9]"), "")
             if (compactQuery.isEmpty()) return null
 
-            // 1. Exact label match
             installedApps.firstOrNull { (_, label) ->
                 label.trim().lowercase(Locale.US) == query ||
                     label.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "") == compactQuery
             }?.let { return it }
 
-            // 2. Known package match
             val knownPkg = KNOWN_APP_PACKAGES[query]
             if (knownPkg != null) {
                 installedApps.firstOrNull { it.first == knownPkg }?.let { return it }
             }
 
-            // 3. Prefix match on label
             installedApps.firstOrNull { (_, label) ->
                 label.trim().lowercase(Locale.US).startsWith(query) ||
                     label.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "").startsWith(compactQuery)
             }?.let { return it }
 
-            // 4. Whole-word or substring containment (shortest label wins so "YouTube" beats "YouTube Studio")
             return installedApps
                 .filter { (_, label) ->
                     val compactLabel = label.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")

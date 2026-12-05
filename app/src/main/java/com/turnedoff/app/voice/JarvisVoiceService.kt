@@ -230,7 +230,8 @@ class JarvisVoiceService : Service() {
         }
 
         if (action == ACTION_PAUSE_FOR_INAPP) {
-            pauseAllRecognition()
+            (application as? TurnedOffApp)?.voskEngine?.stop()
+            stopSystemSpeechRecognitionInternal()
             return if (isBackgroundMode) START_STICKY else START_NOT_STICKY
         }
 
@@ -382,13 +383,42 @@ class JarvisVoiceService : Service() {
         currentMode = JarvisMode.COMMAND_LISTENING
         val app = application as? TurnedOffApp
         val modelPath = app?.offlineVoiceModelManager?.getVoiceModelPath()
-        usingVosk = modelPath != null
+        val preferNeural = app?.preferences?.settings?.value?.jarvisPreferNeuralVoice ?: true
+        val isOnline = app?.connectivityObserver?.status?.value?.isOnline == true
 
-        val promptMsg = if (usingVosk) "Preparing offline mic... speak now." else "Listening... ask JARVIS anything."
+        // Smart Neural Hybrid: use Google Neural SpeechRecognizer (online or Android 12+ on-device neural)
+        // for human-accurate real-time dictation, releasing Vosk's AudioRecord cleanly first so the mic
+        // is 100% conflict-free. Automatically falls back to embedded Vosk on any error!
+        if (preferNeural && canUseNeuralSystemRecognizer(isOnline)) {
+            usingVosk = false
+            // CRITICAL: fully stop Vosk AudioRecord so Google Neural SpeechRecognizer gets exclusive mic access!
+            app?.voskEngine?.stop()
+            val label = if (isOnline) "Google Neural Voice · Listening..." else "On-Device Neural Voice · Listening..."
+            JarvisStateBus.update {
+                it.copy(
+                    mode = JarvisMode.COMMAND_LISTENING,
+                    liveSubtitle = "Listening... speak naturally.",
+                    engineStatus = label
+                )
+            }
+            overlayManager?.show(JarvisMode.COMMAND_LISTENING, "Listening... speak naturally.")
+            startSystemSpeechRecognitionInternal(allowVoskFallback = modelPath != null)
+            return
+        }
+
+        // Local Vosk Dictation (either user selected Vosk-only OR system neural recognizer unavailable)
+        startVoskDictationFallback(modelPath)
+    }
+
+    private fun startVoskDictationFallback(modelPath: String?) {
+        val app = application as? TurnedOffApp
+        usingVosk = modelPath != null
+        val promptMsg = if (usingVosk) "Listening offline (Vosk)... speak now." else "Listening... ask JARVIS anything."
         JarvisStateBus.update {
             it.copy(
                 mode = JarvisMode.COMMAND_LISTENING,
-                liveSubtitle = promptMsg
+                liveSubtitle = promptMsg,
+                engineStatus = if (usingVosk) "Vosk Offline Dictation Ready · Speak now..." else "Device Speech Listening..."
             )
         }
         overlayManager?.show(JarvisMode.COMMAND_LISTENING, promptMsg)
@@ -405,7 +435,20 @@ class JarvisVoiceService : Service() {
         }
     }
 
-    private fun handleUserSpokenQuestion(question: String) {
+    private fun canUseNeuralSystemRecognizer(isOnline: Boolean): Boolean {
+        if (isOnline) {
+            return runCatching { SpeechRecognizer.isRecognitionAvailable(this) }.getOrDefault(false)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this) }.getOrDefault(false)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun handleUserSpokenQuestion(rawQuestion: String) {
+        val question = SpokenTextNormalizer.normalize(rawQuestion).ifBlank { rawQuestion.trim() }
         mainHandler.removeCallbacks(hideOverlayRunnable)
         activeQuestionJob?.cancel()
         pauseAllRecognition()
@@ -428,7 +471,7 @@ class JarvisVoiceService : Service() {
                     return@launch
                 }
 
-                // Wake-Gated Device Control: ONLY allowed when the JARVIS popup was summoned first ("Jarvis Assemble")
+                // Layer 1 Wake-Gated Device Control: ONLY allowed when the JARVIS popup was summoned first ("Jarvis Assemble")
                 val parsedDeviceCommand = if (summonedActive) {
                     JarvisDeviceCommandExecutor.parseCommand(question)
                 } else null
@@ -463,6 +506,7 @@ class JarvisVoiceService : Service() {
                     return@launch
                 }
 
+                val allowSemanticActions = summonedActive && app.preferences.settings.value.jarvisDeviceControlEnabled
                 val response = withContext(Dispatchers.IO) {
                     runCatching {
                         val priorHistory = app.database.getChatMessages(limit = 20).takeLast(6)
@@ -506,26 +550,64 @@ class JarvisVoiceService : Service() {
                             maxTokens = settings.maxTokens,
                             isOnline = isOnline,
                             justLearnedOnline = learnedOnline,
-                            recentHistory = priorHistory
-                        )
-                        app.database.insertChatMessage(
-                            ChatMessage(
-                                role = MessageRole.ASSISTANT,
-                                content = res.answer,
-                                citations = res.citations,
-                                engineUsed = res.engineUsed,
-                                timestamp = System.currentTimeMillis(),
-                                canQueue = res.canQueue,
-                                queuedQuery = if (res.canQueue) question else null
-                            )
+                            recentHistory = priorHistory,
+                            allowDeviceActionTags = allowSemanticActions
                         )
                         res
                     }.getOrNull()
                 }
 
-                val fullDisplay = response?.answer?.ifBlank { "I answered your question." }
+                // Layer 2 Semantic Action Execution: if the local LLM recognized an indirect human device command!
+                val llmActionCmd = if (allowSemanticActions && response != null) {
+                    JarvisDeviceCommandExecutor.parseLlmActionTag(response.answer)
+                } else null
+
+                if (llmActionCmd != null) {
+                    val cmdResult = app.deviceCommandExecutor.execute(llmActionCmd, deviceControlPermitted = true)
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            app.database.insertChatMessage(
+                                ChatMessage(
+                                    role = MessageRole.ASSISTANT,
+                                    content = cmdResult.displayMessage,
+                                    engineUsed = "JARVIS · Smart Device Control",
+                                    timestamp = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    }
+                    speakAnswerAndFinish(
+                        displayAnswer = cmdResult.displayMessage,
+                        spokenText = cmdResult.spokenMessage,
+                        keepVisibleMs = 6500L
+                    )
+                    return@launch
+                }
+
+                val cleanAnswer = response?.answer?.let { JarvisDeviceCommandExecutor.stripActionTags(it) }
+                if (response != null && !cleanAnswer.isNullOrBlank()) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            app.database.insertChatMessage(
+                                ChatMessage(
+                                    role = MessageRole.ASSISTANT,
+                                    content = cleanAnswer,
+                                    citations = response.citations,
+                                    engineUsed = response.engineUsed,
+                                    timestamp = System.currentTimeMillis(),
+                                    canQueue = response.canQueue,
+                                    queuedQuery = if (response.canQueue) question else null
+                                )
+                            )
+                        }
+                    }
+                }
+
+                val fullDisplay = cleanAnswer?.ifBlank { "I answered your question." }
                     ?: "Sorry, I ran into an issue answering that. Tap Ask to try again."
-                val spoken = response?.spokenSummary?.ifBlank { fullDisplay }
+                val spoken = response?.spokenSummary
+                    ?.let { JarvisDeviceCommandExecutor.stripActionTags(it) }
+                    ?.ifBlank { fullDisplay }
                     ?: fullDisplay
                 speakAnswerAndFinish(fullDisplay, spoken)
             } catch (ce: CancellationException) {
@@ -579,7 +661,16 @@ class JarvisVoiceService : Service() {
         mainHandler.postDelayed(restartSystemListenRunnable, delayMs)
     }
 
-    private fun createBestSystemRecognizer(): SpeechRecognizer? {
+    private fun createBestSystemRecognizer(isOnline: Boolean): SpeechRecognizer? {
+        // When ONLINE: use Google's full high-accuracy Neural SpeechRecognizer first!
+        if (isOnline) {
+            val standardOk = runCatching { SpeechRecognizer.isRecognitionAvailable(this) }.getOrDefault(false)
+            if (standardOk) {
+                val created = runCatching { SpeechRecognizer.createSpeechRecognizer(this) }.getOrNull()
+                if (created != null) return created
+            }
+        }
+        // When OFFLINE (or fallback): use Android 12+ On-Device Neural SpeechRecognizer first
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val onDeviceOk = runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(this) }.getOrDefault(false)
             if (onDeviceOk) {
@@ -594,12 +685,20 @@ class JarvisVoiceService : Service() {
         return null
     }
 
-    private fun startSystemSpeechRecognitionInternal() {
+    private fun startSystemSpeechRecognitionInternal(allowVoskFallback: Boolean = false) {
         if (isDestroyed || usingVosk) return
         stopSystemSpeechRecognitionInternal()
 
-        val recognizer = createBestSystemRecognizer()
+        val app = application as? TurnedOffApp
+        val isOnline = app?.connectivityObserver?.status?.value?.isOnline == true
+        val voskModelPath = app?.offlineVoiceModelManager?.getVoiceModelPath()
+
+        val recognizer = createBestSystemRecognizer(isOnline)
         if (recognizer == null) {
+            if (allowVoskFallback && voskModelPath != null && currentMode == JarvisMode.COMMAND_LISTENING) {
+                startVoskDictationFallback(voskModelPath)
+                return
+            }
             val msg = "Install the 41 MB Offline Voice Pack in the JARVIS tab for 100% offline voice!"
             JarvisStateBus.update { it.copy(statusNote = msg, liveSubtitle = msg) }
             overlayManager?.show(JarvisMode.IDLE, msg)
@@ -608,10 +707,16 @@ class JarvisVoiceService : Service() {
 
         try {
             recognizer.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) = Unit
+                override fun onReadyForSpeech(params: Bundle?) {
+                    if (currentMode == JarvisMode.COMMAND_LISTENING && latestPartialText.isBlank()) {
+                        val readyTxt = if (isOnline) "Google Neural Ready · Speak naturally..." else "On-Device Neural Ready · Speak naturally..."
+                        JarvisStateBus.update { it.copy(engineStatus = readyTxt) }
+                    }
+                }
                 override fun onBeginningOfSpeech() = Unit
                 override fun onRmsChanged(rmsdB: Float) {
                     val norm = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                    JarvisStateBus.update { it.copy(micLevel = norm) }
                     overlayManager?.updateMicLevel(norm)
                 }
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
@@ -680,6 +785,19 @@ class JarvisVoiceService : Service() {
                         return
                     }
 
+                    // Seamless instant fallback to embedded Vosk whenever Google/System SpeechRecognizer fails!
+                    val shouldFallbackToVosk = allowVoskFallback &&
+                        voskModelPath != null &&
+                        currentMode == JarvisMode.COMMAND_LISTENING &&
+                        error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT &&
+                        error != SpeechRecognizer.ERROR_NO_MATCH
+
+                    if (shouldFallbackToVosk) {
+                        stopSystemSpeechRecognitionInternal()
+                        startVoskDictationFallback(voskModelPath)
+                        return
+                    }
+
                     val offlineError = error == SpeechRecognizer.ERROR_NETWORK ||
                         error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
                         error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
@@ -703,21 +821,25 @@ class JarvisVoiceService : Service() {
                 }
             })
 
-            // Always prefer on-device / local speech consistency so Wi-Fi ON doesn't route into failing cloud service calls
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.US.toLanguageTag())
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                // Only force offline extra when actually offline; online uses Google's full Neural Speech model!
+                if (!isOnline) {
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                }
             }
 
             systemRecognizer = recognizer
             recognizer.startListening(intent)
         } catch (_: Throwable) {
-            if (isBackgroundMode && currentMode == JarvisMode.WAKE_LISTENING) {
+            if (allowVoskFallback && voskModelPath != null && currentMode == JarvisMode.COMMAND_LISTENING) {
+                startVoskDictationFallback(voskModelPath)
+            } else if (isBackgroundMode && currentMode == JarvisMode.WAKE_LISTENING) {
                 scheduleSystemListenRestart(1800L)
             }
         }

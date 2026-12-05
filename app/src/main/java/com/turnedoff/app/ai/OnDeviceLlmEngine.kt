@@ -42,7 +42,8 @@ class OnDeviceLlmEngine(private val context: Context) {
         maxTokens: Int = 1024,
         isOnline: Boolean = false,
         justLearnedOnline: Boolean = false,
-        recentHistory: List<ChatMessage> = emptyList()
+        recentHistory: List<ChatMessage> = emptyList(),
+        allowDeviceActionTags: Boolean = false
     ): SynthesisResponse {
         // Tier 1: Exact local deterministic solver (math, time/date, greetings) — 0 hallucination
         LocalDeterministicSolver.trySolve(userQuery)?.let { quick ->
@@ -81,18 +82,27 @@ class OnDeviceLlmEngine(private val context: Context) {
                 )
             }
 
-            val prompt = if (topArticles.isNotEmpty()) {
+            val prompt = if (topArticles.isNotEmpty() && !allowDeviceActionTags) {
                 buildGroundedDeepPrompt(
                     userQuery = userQuery,
                     articles = topArticles,
                     intent = retrieval.intent,
                     recentHistory = recentHistory
                 )
+            } else if (topArticles.isNotEmpty()) {
+                buildGroundedDeepPrompt(
+                    userQuery = userQuery,
+                    articles = topArticles,
+                    intent = retrieval.intent,
+                    recentHistory = recentHistory,
+                    allowDeviceActionTags = true
+                )
             } else {
                 buildUnrestrictedDeepPrompt(
                     userQuery = userQuery,
                     isOfflineRealtime = !isOnline && looksLikeRealtime,
-                    recentHistory = recentHistory
+                    recentHistory = recentHistory,
+                    allowDeviceActionTags = allowDeviceActionTags
                 )
             }
 
@@ -215,7 +225,8 @@ class OnDeviceLlmEngine(private val context: Context) {
         userQuery: String,
         articles: List<Article>,
         intent: QueryIntent,
-        recentHistory: List<ChatMessage>
+        recentHistory: List<ChatMessage>,
+        allowDeviceActionTags: Boolean = false
     ): String {
         val followUpContext = buildSingleFollowUpContextIfRelevant(userQuery, recentHistory)
         val contextBlock = buildString {
@@ -238,6 +249,9 @@ class OnDeviceLlmEngine(private val context: Context) {
         val raw = buildString {
             appendLine("You are JARVIS, an accurate, honest local AI assistant.")
             appendLine(rule)
+            if (allowDeviceActionTags) {
+                appendLine(DEVICE_ACTION_TAG_GUIDANCE)
+            }
             if (followUpContext.isNotBlank()) {
                 appendLine()
                 appendLine(followUpContext)
@@ -256,7 +270,8 @@ class OnDeviceLlmEngine(private val context: Context) {
     internal fun buildUnrestrictedDeepPrompt(
         userQuery: String,
         isOfflineRealtime: Boolean,
-        recentHistory: List<ChatMessage>
+        recentHistory: List<ChatMessage>,
+        allowDeviceActionTags: Boolean = false
     ): String {
         val followUpContext = buildSingleFollowUpContextIfRelevant(userQuery, recentHistory)
         val guidance = if (isOfflineRealtime) {
@@ -268,6 +283,9 @@ class OnDeviceLlmEngine(private val context: Context) {
         val raw = buildString {
             appendLine("You are JARVIS, an accurate, honest local AI assistant.")
             appendLine(guidance)
+            if (allowDeviceActionTags) {
+                appendLine(DEVICE_ACTION_TAG_GUIDANCE)
+            }
             if (followUpContext.isNotBlank()) {
                 appendLine()
                 appendLine(followUpContext)
@@ -281,6 +299,8 @@ class OnDeviceLlmEngine(private val context: Context) {
     companion object {
         const val SAFE_KV_MAX_TOKENS = 1024
         const val MAX_PROMPT_CHARS = 1550
+        private const val DEVICE_ACTION_TAG_GUIDANCE =
+            "If the user is asking you to PERFORM a device action (open an app, search YouTube/Google/Spotify/Maps, set an alarm/timer, toggle flashlight, control music, or open settings), NEVER write step-by-step instructions—instead reply ONLY with one tag: [[ACTION:OPEN_APP|name]], [[ACTION:YOUTUBE_SEARCH|query]], [[ACTION:GOOGLE_SEARCH|query]], [[ACTION:SPOTIFY_SEARCH|query]], [[ACTION:MAPS_SEARCH|query]], [[ACTION:SET_ALARM|HH:MM]], [[ACTION:SET_TIMER|seconds]], [[ACTION:FLASHLIGHT|ON|OFF]], [[ACTION:MEDIA|PLAY|PAUSE|NEXT|PREVIOUS]], [[ACTION:SETTINGS|WIFI|BLUETOOTH|SETTINGS]], or [[ACTION:CAMERA]]. For normal questions, answer normally with no tag."
         private const val MAX_GROUNDED_ARTICLES = 2
         private const val MAX_ARTICLE_SNIPPET_CHARS = 340
         private const val LOW_HALLUCINATION_TEMPERATURE = 0.22f

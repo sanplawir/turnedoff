@@ -26,7 +26,8 @@ class AppPreferences(context: Context) {
         maxTokens = prefs.getInt(KEY_MAX_TOKENS, 1024),
         jarvisBackgroundEnabled = prefs.getBoolean(KEY_JARVIS_BG_ENABLED, false),
         jarvisAutoSpeak = prefs.getBoolean(KEY_JARVIS_AUTO_SPEAK, true),
-        jarvisDeviceControlEnabled = prefs.getBoolean(KEY_JARVIS_DEVICE_CONTROL, false)
+        jarvisDeviceControlEnabled = prefs.getBoolean(KEY_JARVIS_DEVICE_CONTROL, false),
+        jarvisPreferNeuralVoice = prefs.getBoolean(KEY_JARVIS_PREFER_NEURAL_VOICE, true)
     )
 
     fun setWifiOnlySync(enabled: Boolean) {
@@ -99,6 +100,11 @@ class AppPreferences(context: Context) {
         _settings.value = loadSettings()
     }
 
+    fun setJarvisPreferNeuralVoice(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_JARVIS_PREFER_NEURAL_VOICE, enabled) }
+        _settings.value = loadSettings()
+    }
+
     companion object {
         private const val PREFS_NAME = "turnedoff_prefs"
         private const val KEY_WIFI_ONLY = "wifi_only_sync"
@@ -115,5 +121,6 @@ class AppPreferences(context: Context) {
         private const val KEY_JARVIS_BG_ENABLED = "jarvis_bg_enabled"
         private const val KEY_JARVIS_AUTO_SPEAK = "jarvis_auto_speak"
         private const val KEY_JARVIS_DEVICE_CONTROL = "jarvis_device_control_enabled"
+        private const val KEY_JARVIS_PREFER_NEURAL_VOICE = "jarvis_prefer_neural_voice"
     }
 }

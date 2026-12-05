@@ -527,6 +527,14 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
         )
     }
 
+    fun setJarvisPreferNeuralVoice(enabled: Boolean) {
+        prefs.setJarvisPreferNeuralVoice(enabled)
+        showBanner(
+            if (enabled) "Smart Neural Voice ON: Google/On-Device Neural dictation with automatic Vosk offline fallback."
+            else "Vosk-Only Voice Mode ON: 100% local Vosk for both wake word and dictation."
+        )
+    }
+
     fun summonFloatingJarvisNow() {
         runCatching { JarvisVoiceService.summonNow(app) }
             .onFailure { showBanner("Grant Microphone & Floating Overlay permissions first.") }

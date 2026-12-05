@@ -45,6 +45,7 @@ fun JarvisGuideScreen(
     onToggleBackgroundJarvis: (Boolean) -> Unit,
     onToggleAutoSpeak: (Boolean) -> Unit,
     onToggleDeviceControl: (Boolean) -> Unit,
+    onTogglePreferNeuralVoice: (Boolean) -> Unit,
     onTalkInAppNow: () -> Unit,
     onSummonFloatingJarvis: () -> Unit,
     onStopVoice: () -> Unit,
@@ -340,6 +341,33 @@ fun JarvisGuideScreen(
                     Switch(
                         checked = state.settings.jarvisAutoSpeak,
                         onCheckedChange = onToggleAutoSpeak,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = TurnedOffColors.Canvas,
+                            checkedTrackColor = TurnedOffColors.Cyan
+                        )
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Smart Neural Dictation (Recommended)",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = TurnedOffColors.TextPrimary
+                        )
+                        Text(
+                            text = "Uses Google / Android On-Device Neural speech for high-accuracy real-time dictation after \"Jarvis Assemble\", with automatic seamless fallback to embedded Vosk in Airplane Mode.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TurnedOffColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = state.settings.jarvisPreferNeuralVoice,
+                        onCheckedChange = onTogglePreferNeuralVoice,
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = TurnedOffColors.Canvas,
                             checkedTrackColor = TurnedOffColors.Cyan

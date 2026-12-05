@@ -382,6 +382,7 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                     },
                     onToggleAutoSpeak = vm::setJarvisAutoSpeak,
                     onToggleDeviceControl = vm::setJarvisDeviceControlEnabled,
+                    onTogglePreferNeuralVoice = vm::setJarvisPreferNeuralVoice,
                     onTalkInAppNow = {
                         requestMicThen { vm.startInAppVoice() }
                     },

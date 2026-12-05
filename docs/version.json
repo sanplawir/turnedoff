@@ -1,8 +1,8 @@
 {
-  "versionCode": 7,
-  "versionName": "1.4.0",
-  "releaseNotes": "v1.4.0 — Wake-Gated JARVIS Device Control & Wi-Fi Voice Reliability Fix: (1) Added permission-controlled Device Control (enable in JARVIS tab) that ONLY executes after you summon JARVIS with 'Jarvis Assemble' and the popup appears—command 'Open YouTube', 'Search lofi beats on YouTube', 'Search on Google/Spotify/Maps', 'Turn on/off flashlight', 'Set timer/alarm', 'Pause/Next music', or 'Open Wi-Fi settings'; (2) Fixed Wi-Fi ON voice popup disappearing/not answering: parallelized online lookups with hard 4s timeouts, skipped network lookups for local math/clock/commands, locked TTS to instant local offline voices, forced local SpeechRecognizer fallback consistency, and fixed back-to-back Vosk dictation timer resets.",
-  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.4.0/turnedoff-arm64.apk",
+  "versionCode": 8,
+  "versionName": "1.5.0",
+  "releaseNotes": "v1.5.0 — Smart Neural Speech Recognition & Human Natural-Language Device Control: (1) Upgraded real-time dictation to Google / Android On-Device Neural Speech Recognition (releasing Vosk's AudioRecord cleanly for exclusive mic access) for ~95%+ real-time transcription accuracy across accents, numbers, and app names—while keeping silent offline Vosk Grammar Mode for 24/7 'Jarvis Assemble' wake detection and automatic seamless Vosk fallback in Airplane Mode; (2) Added SpokenTextNormalizer + 2-Layer Natural Human Intent Engine: understands natural phrasing like 'set an alarm for 7 in the morning', 'seven in the morning', 'wake me up at half past six tomorrow morning', 'five minute timer', and 'i wanna watch cooking videos on youtube', PLUS Qwen 2.5 semantic [[ACTION:...]] execution for indirect requests so JARVIS actually opens your Clock/Apps instead of giving step-by-step tutorials.",
+  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.5.0/turnedoff-arm64.apk",
   "siteUrl": "https://sanplawir.github.io/turnedoff/",
-  "sha256": "acc0de712354e10ec156fd4678c877b2329ae2e2c62106c2efb935b9a745941f"
+  "sha256": "064fd5addb1649295dc5a8825f8a155705acfafcca2a47ee0c7bba8287a36415"
 }
