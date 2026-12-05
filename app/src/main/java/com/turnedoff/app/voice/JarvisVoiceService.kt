@@ -60,6 +60,7 @@ class JarvisVoiceService : Service() {
     private var isBackgroundMode = false
     private var currentMode = JarvisMode.IDLE
     private var isDestroyed = false
+    private var usingNeural = false
     private var usingVosk = false
     private var isPopupSummoned = false
     private var latestPartialText = ""
@@ -76,26 +77,28 @@ class JarvisVoiceService : Service() {
     }
 
     private val restartSystemListenRunnable = Runnable {
-        if (!isDestroyed && !usingVosk &&
+        if (!isDestroyed && !usingNeural && !usingVosk && !inAppMicOwnsEngine.get() &&
             (currentMode == JarvisMode.WAKE_LISTENING || currentMode == JarvisMode.COMMAND_LISTENING)
         ) {
             startSystemSpeechRecognitionInternal()
         }
     }
 
-    private val voskListener = object : VoskOfflineVoiceEngine.Listener {
+    private val offlineAsrListener = object : VoskOfflineVoiceEngine.Listener {
         override fun onEngineReady(mode: VoskOfflineVoiceEngine.ListenMode) {
             mainHandler.post {
-                if (isDestroyed) return@post
+                if (isDestroyed || inAppMicOwnsEngine.get()) return@post
+                val prefix = if (usingNeural) "Neural Zipformer2" else "Vosk Offline"
                 val label = if (mode == VoskOfflineVoiceEngine.ListenMode.WAKE_PHRASE) {
-                    "Vosk Offline Wake Active · Say \"Jarvis Assemble\""
+                    "$prefix Wake Active · Say \"Jarvis Assemble\""
                 } else {
-                    "Vosk Offline Dictation Ready · Speak now..."
+                    "$prefix Listening · Speak now..."
                 }
                 JarvisStateBus.update { it.copy(engineStatus = label) }
                 if (mode == VoskOfflineVoiceEngine.ListenMode.COMMAND_DICTATION && latestPartialText.isBlank()) {
-                    JarvisStateBus.update { it.copy(liveSubtitle = "Listening offline... speak your question.") }
-                    overlayManager?.update(JarvisMode.COMMAND_LISTENING, "Listening offline... speak your question.")
+                    val prompt = "Listening... speak now!"
+                    JarvisStateBus.update { it.copy(liveSubtitle = prompt) }
+                    overlayManager?.update(JarvisMode.COMMAND_LISTENING, prompt)
                 }
             }
         }
@@ -173,13 +176,16 @@ class JarvisVoiceService : Service() {
                 beginCommandListening()
             },
             onDoneTap = {
-                if (usingVosk) {
-                    (application as? TurnedOffApp)?.voskEngine?.forceFinishDictation()
-                } else {
-                    val text = latestPartialText.trim()
-                    stopSystemSpeechRecognitionInternal()
-                    if (text.isNotBlank()) {
-                        handleUserSpokenQuestion(text)
+                val app = application as? TurnedOffApp
+                when {
+                    usingNeural -> app?.neuralVoiceEngine?.forceFinishDictation()
+                    usingVosk -> app?.voskEngine?.forceFinishDictation()
+                    else -> {
+                        val text = latestPartialText.trim()
+                        stopSystemSpeechRecognitionInternal()
+                        if (text.isNotBlank()) {
+                            handleUserSpokenQuestion(text)
+                        }
                     }
                 }
             },
@@ -230,12 +236,18 @@ class JarvisVoiceService : Service() {
         }
 
         if (action == ACTION_PAUSE_FOR_INAPP) {
-            (application as? TurnedOffApp)?.voskEngine?.stop()
+            // Stop ONLY system SpeechRecognizer; do NOT kill shared Neural/Vosk engines if In-App owns them!
             stopSystemSpeechRecognitionInternal()
+            if (!inAppMicOwnsEngine.get()) {
+                val app = application as? TurnedOffApp
+                app?.neuralVoiceEngine?.stop()
+                app?.voskEngine?.stop()
+            }
             return START_NOT_STICKY
         }
 
         if (action == ACTION_RESUME_AFTER_INAPP) {
+            inAppMicOwnsEngine.set(false)
             if (isBackgroundMode && currentMode != JarvisMode.SPEAKING && currentMode != JarvisMode.THINKING) {
                 transitionToWakeStandby(keepOverlayVisible = false)
             }
@@ -272,7 +284,8 @@ class JarvisVoiceService : Service() {
         }
 
         val app = application as? TurnedOffApp
-        usingVosk = app?.offlineVoiceModelManager?.isVoiceModelInstalled() == true
+        usingNeural = app?.offlineVoiceModelManager?.isNeuralModelInstalled() == true
+        usingVosk = !usingNeural && app?.offlineVoiceModelManager?.isVoskModelInstalled() == true
 
         when (action) {
             ACTION_SUMMON_NOW, ACTION_TEST_SPEAK_OVERLAY -> {
@@ -284,10 +297,10 @@ class JarvisVoiceService : Service() {
             else -> {
                 isBackgroundMode = true
                 app?.preferences?.setJarvisBackgroundEnabled(true)
-                val readyMsg = if (usingVosk) {
-                    "Loading 100% Offline Vosk Wake Engine..."
-                } else {
-                    "Standing by for \"Jarvis Assemble\" (install 41 MB Offline Voice Pack for Airplane Mode)..."
+                val readyMsg = when {
+                    usingNeural -> "Loading Neural Zipformer2 Wake Engine..."
+                    usingVosk -> "Loading 100% Offline Vosk Wake Engine..."
+                    else -> "Standing by for \"Jarvis Assemble\" (install Neural Voice Pack for best offline accuracy)..."
                 }
                 JarvisStateBus.update {
                     it.copy(
@@ -325,15 +338,19 @@ class JarvisVoiceService : Service() {
     }
 
     private fun transitionToWakeStandby(keepOverlayVisible: Boolean) {
+        if (inAppMicOwnsEngine.get()) return
         currentMode = JarvisMode.WAKE_LISTENING
         val app = application as? TurnedOffApp
-        val modelPath = app?.offlineVoiceModelManager?.getVoiceModelPath()
-        usingVosk = modelPath != null
+        val neuralPaths = app?.offlineVoiceModelManager?.getNeuralModelPaths()
+        val voskPath = app?.offlineVoiceModelManager?.getVoiceModelPath()
 
-        val standbyLabel = if (usingVosk) {
-            "Offline Standby · Say \"Jarvis Assemble\""
-        } else {
-            "Standing by for \"Jarvis Assemble\"..."
+        usingNeural = neuralPaths != null
+        usingVosk = neuralPaths == null && voskPath != null
+
+        val standbyLabel = when {
+            usingNeural -> "Neural Offline Standby · Say \"Jarvis Assemble\""
+            usingVosk -> "Offline Standby · Say \"Jarvis Assemble\""
+            else -> "Standing by for \"Jarvis Assemble\"..."
         }
         JarvisStateBus.update {
             it.copy(
@@ -343,9 +360,23 @@ class JarvisVoiceService : Service() {
             )
         }
 
-        if (modelPath != null && app != null) {
+        if (neuralPaths != null && app != null) {
             stopSystemSpeechRecognitionInternal()
-            val started = app.voskEngine.start(modelPath, VoskOfflineVoiceEngine.ListenMode.WAKE_PHRASE, voskListener)
+            app.voskEngine.stop()
+            val started = app.neuralVoiceEngine.start(
+                paths = neuralPaths,
+                mode = VoskOfflineVoiceEngine.ListenMode.WAKE_PHRASE,
+                listener = offlineAsrListener
+            )
+            if (started) return
+            usingNeural = false
+        }
+
+        if (voskPath != null && app != null) {
+            stopSystemSpeechRecognitionInternal()
+            app.neuralVoiceEngine.stop()
+            usingVosk = true
+            val started = app.voskEngine.start(voskPath, VoskOfflineVoiceEngine.ListenMode.WAKE_PHRASE, offlineAsrListener)
             if (!started) {
                 usingVosk = false
                 scheduleSystemListenRestart(400L)
@@ -384,15 +415,18 @@ class JarvisVoiceService : Service() {
         latestPartialText = ""
         currentMode = JarvisMode.COMMAND_LISTENING
         val app = application as? TurnedOffApp
+        val neuralPaths = app?.offlineVoiceModelManager?.getNeuralModelPaths()
         val modelPath = app?.offlineVoiceModelManager?.getVoiceModelPath()
-        val preferNeural = app?.preferences?.settings?.value?.jarvisPreferNeuralVoice == true
+        val preferNeuralGoogle = app?.preferences?.settings?.value?.jarvisPreferNeuralVoice == true
         val isOnline = app?.connectivityObserver?.status?.value?.isOnline == true
 
-        // Only use Google SpeechRecognizer if user explicitly opted into Neural Cloud mode in Settings
-        if (preferNeural && canUseNeuralSystemRecognizer(isOnline)) {
+        // Optional override only if user explicitly enabled Google SpeechRecognizer
+        if (preferNeuralGoogle && canUseNeuralSystemRecognizer(isOnline)) {
+            usingNeural = false
             usingVosk = false
+            app?.neuralVoiceEngine?.stop()
             app?.voskEngine?.stop()
-            val label = if (isOnline) "Google Speech · Listening..." else "On-Device Neural · Listening..."
+            val label = if (isOnline) "Google Speech · Listening..." else "On-Device Speech · Listening..."
             JarvisStateBus.update {
                 it.copy(
                     mode = JarvisMode.COMMAND_LISTENING,
@@ -401,18 +435,43 @@ class JarvisVoiceService : Service() {
                 )
             }
             overlayManager?.show(JarvisMode.COMMAND_LISTENING, "Listening... speak now.")
-            startSystemSpeechRecognitionInternal(allowVoskFallback = modelPath != null)
+            startSystemSpeechRecognitionInternal(allowVoskFallback = (neuralPaths != null || modelPath != null))
             return
         }
 
-        // Default: Instant Zero-Lag Continuous Vosk Dictation (< 64ms real-time streaming)
+        // Priority 1: Modern Neural Streaming Zipformer2 (Sherpa-ONNX, high accuracy, 0ms handover!)
+        if (neuralPaths != null && app != null) {
+            stopSystemSpeechRecognitionInternal()
+            app.voskEngine.stop()
+            usingNeural = true
+            usingVosk = false
+            val promptMsg = "Listening (Neural)... speak now."
+            JarvisStateBus.update {
+                it.copy(
+                    mode = JarvisMode.COMMAND_LISTENING,
+                    liveSubtitle = promptMsg,
+                    engineStatus = "Neural Zipformer2 Ready · Speak now..."
+                )
+            }
+            overlayManager?.show(JarvisMode.COMMAND_LISTENING, promptMsg)
+            val started = app.neuralVoiceEngine.start(
+                paths = neuralPaths,
+                mode = VoskOfflineVoiceEngine.ListenMode.COMMAND_DICTATION,
+                listener = offlineAsrListener
+            )
+            if (started) return
+            usingNeural = false
+        }
+
+        // Priority 2: Compact Vosk Dictation
         startVoskDictationFallback(modelPath)
     }
 
     private fun startVoskDictationFallback(modelPath: String?) {
         val app = application as? TurnedOffApp
+        usingNeural = false
         usingVosk = modelPath != null
-        val promptMsg = if (usingVosk) "Listening offline (Vosk)... speak now." else "Listening... ask JARVIS anything."
+        val promptMsg = if (usingVosk) "Listening offline... speak now." else "Listening... ask JARVIS anything."
         JarvisStateBus.update {
             it.copy(
                 mode = JarvisMode.COMMAND_LISTENING,
@@ -424,7 +483,8 @@ class JarvisVoiceService : Service() {
 
         if (modelPath != null && app != null) {
             stopSystemSpeechRecognitionInternal()
-            val started = app.voskEngine.start(modelPath, VoskOfflineVoiceEngine.ListenMode.COMMAND_DICTATION, voskListener)
+            app.neuralVoiceEngine.stop()
+            val started = app.voskEngine.start(modelPath, VoskOfflineVoiceEngine.ListenMode.COMMAND_DICTATION, offlineAsrListener)
             if (!started) {
                 usingVosk = false
                 scheduleSystemListenRestart(150L)
@@ -651,7 +711,11 @@ class JarvisVoiceService : Service() {
     }
 
     private fun pauseAllRecognition() {
-        (application as? TurnedOffApp)?.voskEngine?.setPaused(true)
+        val app = application as? TurnedOffApp
+        if (!inAppMicOwnsEngine.get()) {
+            app?.neuralVoiceEngine?.setPaused(true)
+            app?.voskEngine?.setPaused(true)
+        }
         stopSystemSpeechRecognitionInternal()
     }
 
@@ -685,20 +749,28 @@ class JarvisVoiceService : Service() {
     }
 
     private fun startSystemSpeechRecognitionInternal(allowVoskFallback: Boolean = false) {
-        if (isDestroyed || usingVosk) return
+        if (isDestroyed || usingNeural || usingVosk || inAppMicOwnsEngine.get()) return
         stopSystemSpeechRecognitionInternal()
 
         val app = application as? TurnedOffApp
         val isOnline = app?.connectivityObserver?.status?.value?.isOnline == true
+        val neuralPaths = app?.offlineVoiceModelManager?.getNeuralModelPaths()
         val voskModelPath = app?.offlineVoiceModelManager?.getVoiceModelPath()
 
         val recognizer = createBestSystemRecognizer(isOnline)
         if (recognizer == null) {
-            if (allowVoskFallback && voskModelPath != null && currentMode == JarvisMode.COMMAND_LISTENING) {
-                startVoskDictationFallback(voskModelPath)
-                return
+            if (allowVoskFallback && currentMode == JarvisMode.COMMAND_LISTENING) {
+                if (neuralPaths != null && app != null) {
+                    usingNeural = true
+                    app.neuralVoiceEngine.start(neuralPaths, VoskOfflineVoiceEngine.ListenMode.COMMAND_DICTATION, offlineAsrListener)
+                    return
+                }
+                if (voskModelPath != null) {
+                    startVoskDictationFallback(voskModelPath)
+                    return
+                }
             }
-            val msg = "Install the 41 MB Offline Voice Pack in the JARVIS tab for 100% offline voice!"
+            val msg = "Install the Neural Offline Voice Pack in the JARVIS tab for 100% offline voice!"
             JarvisStateBus.update { it.copy(statusNote = msg, liveSubtitle = msg) }
             overlayManager?.show(JarvisMode.IDLE, msg)
             return
@@ -784,16 +856,21 @@ class JarvisVoiceService : Service() {
                         return
                     }
 
-                    // Seamless instant fallback to embedded Vosk whenever Google/System SpeechRecognizer fails!
-                    val shouldFallbackToVosk = allowVoskFallback &&
-                        voskModelPath != null &&
+                    // Seamless instant fallback to Neural / Vosk whenever Google/System SpeechRecognizer fails!
+                    val shouldFallbackToOffline = allowVoskFallback &&
+                        (neuralPaths != null || voskModelPath != null) &&
                         currentMode == JarvisMode.COMMAND_LISTENING &&
                         error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT &&
                         error != SpeechRecognizer.ERROR_NO_MATCH
 
-                    if (shouldFallbackToVosk) {
+                    if (shouldFallbackToOffline) {
                         stopSystemSpeechRecognitionInternal()
-                        startVoskDictationFallback(voskModelPath)
+                        if (neuralPaths != null && app != null) {
+                            usingNeural = true
+                            app.neuralVoiceEngine.start(neuralPaths, VoskOfflineVoiceEngine.ListenMode.COMMAND_DICTATION, offlineAsrListener)
+                        } else if (voskModelPath != null) {
+                            startVoskDictationFallback(voskModelPath)
+                        }
                         return
                     }
 
@@ -857,7 +934,11 @@ class JarvisVoiceService : Service() {
         isBackgroundMode = false
         currentMode = JarvisMode.IDLE
         mainHandler.removeCallbacksAndMessages(null)
-        (application as? TurnedOffApp)?.voskEngine?.stop()
+        if (!inAppMicOwnsEngine.get()) {
+            val app = application as? TurnedOffApp
+            app?.neuralVoiceEngine?.stop()
+            app?.voskEngine?.stop()
+        }
         stopSystemSpeechRecognitionInternal()
         speaker?.stop()
         overlayManager?.hide()
@@ -878,7 +959,11 @@ class JarvisVoiceService : Service() {
     override fun onDestroy() {
         isDestroyed = true
         mainHandler.removeCallbacksAndMessages(null)
-        (application as? TurnedOffApp)?.voskEngine?.stop()
+        if (!inAppMicOwnsEngine.get()) {
+            val app = application as? TurnedOffApp
+            app?.neuralVoiceEngine?.stop()
+            app?.voskEngine?.stop()
+        }
         stopSystemSpeechRecognitionInternal()
         speaker?.shutdown()
         overlayManager?.hide()
@@ -968,6 +1053,9 @@ class JarvisVoiceService : Service() {
         const val ACTION_TEST_SPEAK_OVERLAY = "com.turnedoff.app.action.TEST_JARVIS_OVERLAY"
         const val ACTION_PAUSE_FOR_INAPP = "com.turnedoff.app.action.PAUSE_FOR_INAPP"
         const val ACTION_RESUME_AFTER_INAPP = "com.turnedoff.app.action.RESUME_AFTER_INAPP"
+
+        // Synchronous handoff flag preventing async pause intent from killing in-app recording
+        val inAppMicOwnsEngine = java.util.concurrent.atomic.AtomicBoolean(false)
 
         fun startBackground(context: Context) {
             val intent = Intent(context, JarvisVoiceService::class.java).apply {

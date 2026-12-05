@@ -442,7 +442,7 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             RegexOption.IGNORE_CASE
         )
         private val timerIntentCueRegex = Regex(
-            "\\b(timer|countdown|count\\s+down)\\b",
+            "\\b(timer|countdown|count\\s+down|remind\\s+me\\s+in)\\b",
             RegexOption.IGNORE_CASE
         )
         private val timeExtractRegex = Regex(
@@ -454,7 +454,12 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             RegexOption.IGNORE_CASE
         )
         private val actionTagRegex = Regex(
-            "\\[\\[ACTION:([A-Z_]+)(?:\\|([^\\]]*))?]]"
+            "\\[\\[ACTION:([A-Z_]+)(?:\\|([^\\]]*))?]]|\\[ACTION:([A-Z_]+)(?:\\|([^\\]]*))?]",
+            RegexOption.IGNORE_CASE
+        )
+        private val anyStrayActionTagRegex = Regex(
+            "\\[\\[ACTION:[^\\]]*]]|\\[ACTION:[^\\]]*]",
+            RegexOption.IGNORE_CASE
         )
 
         /**
@@ -572,8 +577,8 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
          */
         fun parseLlmActionTag(llmResponse: String): DeviceCommand? {
             val match = actionTagRegex.find(llmResponse) ?: return null
-            val action = match.groupValues[1].uppercase(Locale.US)
-            val arg = match.groupValues.getOrNull(2)?.trim().orEmpty()
+            val action = match.groupValues[1].ifBlank { match.groupValues[3] }.uppercase(Locale.US)
+            val arg = match.groupValues[2].ifBlank { match.groupValues[4] }.trim()
 
             return when (action) {
                 "OPEN_APP" -> arg.takeIf { it.isNotBlank() }?.let { DeviceCommand.OpenApp(it) }
@@ -617,7 +622,7 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
         }
 
         fun stripActionTags(text: String): String {
-            return text.replace(actionTagRegex, "").replace(Regex("\\s+"), " ").trim()
+            return text.replace(anyStrayActionTagRegex, "").replace(Regex("\\s+"), " ").trim()
         }
 
         private fun isAppNameOnly(target: String): Boolean {

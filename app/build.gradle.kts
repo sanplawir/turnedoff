@@ -20,8 +20,8 @@ android {
         applicationId = "com.turnedoff.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10
-        versionName = "1.6.1"
+        versionCode = 11
+        versionName = "1.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -122,7 +122,10 @@ dependencies {
     // On-device LLM inference engine (Google MediaPipe GenAI)
     implementation("com.google.mediapipe:tasks-genai:0.10.35")
 
-    // Embedded 100% offline speech recognition engine (Vosk + JNA, arm64-v8a only)
+    // Embedded 100% offline modern Neural Streaming ASR (Sherpa-ONNX Zipformer2, arm64-v8a)
+    implementation(files("libs/sherpa-onnx-2.0.3.aar"))
+
+    // Compact offline Vosk + JNA fallback & wake engine (arm64-v8a only)
     implementation("net.java.dev.jna:jna:5.13.0@aar")
     implementation("com.alphacephei:vosk-android:0.3.75") {
         exclude(group = "net.java.dev.jna", module = "jna")

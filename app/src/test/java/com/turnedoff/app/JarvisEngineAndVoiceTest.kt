@@ -471,5 +471,15 @@ class JarvisEngineAndVoiceTest {
             "set an alarm for seven in the morning",
             VoskOfflineVoiceEngine.stripWakePrefixIfPresent("assemble set an alarm for seven in the morning")
         )
+
+        // Guardrails: casual & informational questions NEVER trigger action tag classifier and stray single-bracket tags strip cleanly
+        assertFalse(OnDeviceLlmEngine.shouldOfferDeviceActionClassifier("Who directed the historical film?"))
+        assertFalse(OnDeviceLlmEngine.shouldOfferDeviceActionClassifier("What is a black hole?"))
+        assertFalse(OnDeviceLlmEngine.shouldOfferDeviceActionClassifier("Tell me about World War II"))
+        assertFalse(OnDeviceLlmEngine.shouldOfferDeviceActionClassifier("How do planes fly?"))
+        assertTrue(OnDeviceLlmEngine.shouldOfferDeviceActionClassifier("Please set an alarm for 7"))
+        assertTrue(OnDeviceLlmEngine.shouldOfferDeviceActionClassifier("I need to wake up at 6 30"))
+        assertEquals("", JarvisDeviceCommandExecutor.stripActionTags("[ACTION:HISTORICAL_Director]"))
+        assertNull(JarvisDeviceCommandExecutor.parseLlmActionTag("[ACTION:HISTORICAL_Director]"))
     }
 }

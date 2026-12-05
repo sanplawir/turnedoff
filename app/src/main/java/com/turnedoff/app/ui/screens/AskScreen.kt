@@ -289,7 +289,13 @@ fun AskScreen(
                         if (voice.mode == JarvisMode.COMMAND_LISTENING) TurnedOffColors.Emerald else TurnedOffColors.Cyan.copy(alpha = 0.45f),
                         CircleShape
                     )
-                    .clickable { onVoiceButtonClick() },
+                    .clickable {
+                        if (voice.mode == JarvisMode.COMMAND_LISTENING) {
+                            onFinishDictation()
+                        } else {
+                            onVoiceButtonClick()
+                        }
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 MicIcon(

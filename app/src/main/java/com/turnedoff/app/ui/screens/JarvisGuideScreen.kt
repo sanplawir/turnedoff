@@ -49,6 +49,7 @@ fun JarvisGuideScreen(
     onTalkInAppNow: () -> Unit,
     onSummonFloatingJarvis: () -> Unit,
     onStopVoice: () -> Unit,
+    onDownloadNeuralVoicePack: () -> Unit,
     onDownloadOfflineVoicePack: () -> Unit,
     onCancelVoicePackDownload: () -> Unit,
     onDeleteOfflineVoicePack: () -> Unit,
@@ -210,9 +211,9 @@ fun JarvisGuideScreen(
             }
         }
 
-        // Embedded 100% Offline Voice Pack (Vosk Mobile ~41 MB) Card
+        // Modern Neural Offline Speech Engine (Sherpa-ONNX Zipformer2 ~68 MB) Card
         item(key = "offline_voice_pack") {
-            GuideCard(title = "100% Offline Speech Engine (Fast Mobile · ~41 MB)") {
+            GuideCard(title = "Modern Neural Offline Speech (~68 MB)") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -220,23 +221,27 @@ fun JarvisGuideScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (state.isOfflineVoicePackInstalled) "Offline English Voice Pack Ready"
-                            else "Install Fast Offline Voice Pack (~41 MB)",
+                            text = when {
+                                state.isNeuralVoicePackInstalled -> "Neural Zipformer2 Active (~5% WER)"
+                                state.isOfflineVoicePackInstalled -> "Compact Vosk Active (~41 MB) · Neural Upgrade Available"
+                                else -> "Install Modern Neural English Engine"
+                            },
                             style = MaterialTheme.typography.bodyLarge,
                             color = TurnedOffColors.TextPrimary
                         )
                         Text(
-                            text = if (state.isOfflineVoicePackInstalled) {
-                                "${ModelManager.formatBytes(state.offlineVoicePackBytes)} on device · Lightweight mobile Vosk engine for instant real-time wake & live dictation offline and online."
-                            } else {
-                                "One-time ~41 MB mobile-optimized download. Runs 5x faster than real-time on Android with low RAM and zero internet required."
+                            text = when {
+                                state.isNeuralVoicePackInstalled -> "${ModelManager.formatBytes(state.offlineVoicePackBytes)} on device · 2025 streaming Zipformer2 neural transducer with punctuation and crisp offline + online accuracy (~150 MB RAM)."
+                                state.isOfflineVoicePackInstalled -> "Upgrade to Sherpa-ONNX Streaming Zipformer2 (~68 MB) for massively better real-time sentence accuracy—works completely offline & inside Ask tab."
+                                else -> "One-time ~68 MB neural streaming transformer (Kroko Zipformer2). Accurate punctuation, human sentences, \"Jarvis Assemble\", and works in Airplane Mode."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = TurnedOffColors.TextSecondary
                         )
                     }
-                    if (state.isOfflineVoicePackInstalled) {
-                        StatusPill(label = "OFFLINE READY", accent = TurnedOffColors.Emerald, background = TurnedOffColors.EmeraldDim)
+                    when {
+                        state.isNeuralVoicePackInstalled -> StatusPill(label = "NEURAL READY", accent = TurnedOffColors.Emerald, background = TurnedOffColors.EmeraldDim)
+                        state.isOfflineVoicePackInstalled -> StatusPill(label = "VOSK BASIC", accent = TurnedOffColors.Cyan, background = TurnedOffColors.CyanDim)
                     }
                 }
 
@@ -262,30 +267,47 @@ fun JarvisGuideScreen(
                             Text("Cancel", color = TurnedOffColors.Coral)
                         }
                     }
-                } else if (!state.isOfflineVoicePackInstalled) {
-                    Button(
-                        onClick = onDownloadOfflineVoicePack,
-                        enabled = state.networkStatus.isOnline,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = TurnedOffColors.Emerald,
-                            contentColor = TurnedOffColors.Canvas
-                        )
-                    ) {
-                        Text(
-                            text = if (state.networkStatus.isOnline) "Install Offline Voice Pack (~41 MB)"
-                            else "Connect to Wi-Fi Once to Install Voice Pack",
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
                 } else {
-                    OutlinedButton(
-                        onClick = onDeleteOfflineVoicePack,
-                        shape = RoundedCornerShape(10.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Border)
-                    ) {
-                        Text("Remove Offline Voice Pack", color = TurnedOffColors.TextSecondary, style = MaterialTheme.typography.labelSmall)
+                    if (!state.isNeuralVoicePackInstalled) {
+                        Button(
+                            onClick = onDownloadNeuralVoicePack,
+                            enabled = state.networkStatus.isOnline,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TurnedOffColors.Emerald,
+                                contentColor = TurnedOffColors.Canvas
+                            )
+                        ) {
+                            Text(
+                                text = when {
+                                    !state.networkStatus.isOnline -> "Connect to Wi-Fi Once to Install Neural Voice (~68 MB)"
+                                    state.isOfflineVoicePackInstalled -> "Upgrade to Neural Zipformer2 Voice (~68 MB · Recommended)"
+                                    else -> "Install Modern Neural Voice Pack (~68 MB)"
+                                },
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    if (!state.isOfflineVoicePackInstalled) {
+                        OutlinedButton(
+                            onClick = onDownloadOfflineVoicePack,
+                            enabled = state.networkStatus.isOnline,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Border)
+                        ) {
+                            Text("Or Install Compact Vosk Pack (~41 MB)", color = TurnedOffColors.TextPrimary, style = MaterialTheme.typography.labelMedium)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onDeleteOfflineVoicePack,
+                            shape = RoundedCornerShape(10.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Border)
+                        ) {
+                            Text("Remove Voice Packs", color = TurnedOffColors.TextSecondary, style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                 }
             }

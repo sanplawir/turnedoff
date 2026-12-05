@@ -6,7 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; upgrade-insecure-requests;">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#060a14">
-  <meta name="description" content="turnedoff featuring JARVIS — 100% offline-first Android AI &amp; embedded Vosk offline voice control. Say 'Jarvis Assemble' even in Airplane Mode for a floating voice robot with live subtitles in a lean 14.9 MB APK.">
+  <meta name="description" content="turnedoff featuring JARVIS — 100% offline-first Android AI &amp; Neural Zipformer2 + Vosk offline voice control. Say 'Jarvis Assemble' even in Airplane Mode for a floating voice robot with live subtitles in a lean 23.89 MB APK.">
   <meta property="og:title" content="turnedoff — Offline-First AI News &amp; Knowledge for Android">
   <meta property="og:description" content="Sync recent news while online. Ask AI anything when your internet is turned off.">
   <meta property="og:image" content="https://sanplawir.github.io/turnedoff/assets/og-preview.png">
@@ -30,7 +30,7 @@
         <a href="#how-it-works">How It Works</a>
         <a href="#security">Security</a>
         <a href="#install">Install</a>
-        <a class="nav-cta" data-apk-download href="https://github.com/sanplawir/turnedoff/releases/download/v1.6.1/turnedoff-arm64.apk" download="turnedoff-arm64.apk" rel="noopener noreferrer">Download APK</a>
+        <a class="nav-cta" data-apk-download href="https://github.com/sanplawir/turnedoff/releases/download/v1.7.0/turnedoff-arm64.apk" download="turnedoff-arm64.apk" rel="noopener noreferrer">Download APK</a>
       </nav>
     </div>
   </header>
@@ -44,7 +44,7 @@
         <div>
           <span class="pill">
             <span class="pill-dot"></span>
-            100% Offline JARVIS Voice &amp; AI · <span id="version-label">v1.6.1</span>
+            100% Offline JARVIS Voice &amp; AI · <span id="version-label">v1.7.0</span>
           </span>
         </div>
         <h1>
@@ -56,8 +56,8 @@
         </p>
 
         <div class="cta-row">
-          <a class="btn-primary" id="hero-download-btn" data-apk-download href="https://github.com/sanplawir/turnedoff/releases/download/v1.6.1/turnedoff-arm64.apk" download="turnedoff-arm64.apk" rel="noopener noreferrer">
-            Download turnedoff v1.6.1 APK (14.9 MB)
+          <a class="btn-primary" id="hero-download-btn" data-apk-download href="https://github.com/sanplawir/turnedoff/releases/download/v1.7.0/turnedoff-arm64.apk" download="turnedoff-arm64.apk" rel="noopener noreferrer">
+            Download turnedoff v1.7.0 APK (23.89 MB)
           </a>
           <a class="btn-secondary" href="https://github.com/sanplawir/turnedoff" target="_blank" rel="noopener noreferrer">
             View Source on GitHub
@@ -67,7 +67,7 @@
         <div class="meta-strip">
           <span>Android 8.0+ (arm64-v8a)</span>
           <span>·</span>
-          <span>14.9 MB Optimized (MediaPipe LLM + Vosk Offline STT)</span>
+          <span>23.89 MB Optimized (MediaPipe LLM + Sherpa-ONNX Zipformer2 + Vosk STT)</span>
           <span>·</span>
           <span>Signed Release APK</span>
           <span>·</span>
@@ -109,14 +109,14 @@
         <p class="section-label">Capabilities</p>
         <h2>Engineered for speed, accuracy, and zero bloat</h2>
         <p class="section-intro">
-          Every feature is built natively in Kotlin and Jetpack Compose with strict R8 minification so the entire APK (including both MediaPipe LLM and Vosk offline speech engines) stays lean at 14.9 MB.
+          Every feature is built natively in Kotlin and Jetpack Compose with strict R8 minification so the entire APK (including MediaPipe LLM, Sherpa-ONNX Zipformer2, and Vosk offline speech engines) stays lean at 23.89 MB.
         </p>
 
         <div class="grid-3">
           <article class="card">
             <span class="card-badge emerald">Fast Offline Voice + Control</span>
             <h3>"Jarvis Assemble" + Natural Commands</h3>
-            <p>Mobile-optimized 41 MB Vosk engine runs 5x faster than real-time on Android with continuous warm <code>AudioRecord</code>, crisp spoken greeting, synchronized live subtitles, and 2-layer natural human intent device control (alarms, YouTube search, app launch, timers, flashlight).</p>
+            <p>Modern 68 MB <strong>Sherpa-ONNX Zipformer2 English</strong> neural streaming engine (plus 41 MB Vosk fallback) runs in real time on Android with continuous warm <code>AudioRecord</code>, crisp spoken greeting, synchronized live subtitles, and 2-layer natural human intent device control—without leaking stray action tags on casual questions.</p>
           </article>
           <article class="card">
             <span class="card-badge">Unrestricted AI</span>
@@ -156,10 +156,10 @@
         </p>
 
         <div class="verify-box">
-          <h3>Release v1.6.1 · SHA-256 Checksum</h3>
-          <p id="release-notes-text">v1.6.1 — Critical Stability, TTS Voice &amp; Speed Hotfix: fixed silent TTS &amp; restored JARVIS's spoken greeting, removed the OOM-inducing 125 MB lgraph model (with automatic startup cleanup so no manual cache clearing is needed), fixed Android 14+ START_NOT_STICKY stability, and restored fast mobile 41 MB Vosk real-time streaming.</p>
+          <h3>Release v1.7.0 · SHA-256 Checksum</h3>
+          <p id="release-notes-text">v1.7.0 — Modern Neural English ASR + JARVIS Popup Q&amp;A &amp; In-App Mic Fix: upgraded offline voice to Sherpa-ONNX Streaming Zipformer2 English (68 MB, ~5% WER, with 41 MB Vosk fallback), prevented stray [ACTION:...] tags from appearing on casual popup questions, and synchronized in-app Ask mic handoff with background JARVIS.</p>
           <div class="hash-row">
-            <code class="hash-code" id="sha256-value">b37dc5b56f25bba6e076d31a41257beb70446799e37b6636ef280de42652d5cc</code>
+            <code class="hash-code" id="sha256-value">005bd47acd855a8fa40c0f0423fdbc00876f2bf62aadb7f14e61e385c9504ad0</code>
             <button type="button" class="copy-btn" id="copy-sha256">Copy SHA-256</button>
           </div>
           <p>
@@ -186,7 +186,7 @@
           <article class="card">
             <div class="step-num">1</div>
             <h3>Download the APK</h3>
-            <p>Tap <a data-apk-download href="https://github.com/sanplawir/turnedoff/releases/download/v1.6.1/turnedoff-arm64.apk" download="turnedoff-arm64.apk" rel="noopener noreferrer">Download turnedoff APK</a>. The signed 14.9 MB file downloads directly to your device.</p>
+            <p>Tap <a data-apk-download href="https://github.com/sanplawir/turnedoff/releases/download/v1.7.0/turnedoff-arm64.apk" download="turnedoff-arm64.apk" rel="noopener noreferrer">Download turnedoff APK</a>. The signed 23.89 MB file downloads directly to your device.</p>
           </article>
           <article class="card">
             <div class="step-num">2</div>

@@ -15,10 +15,11 @@ import java.util.Locale
 /**
  * In-app voice controller for the Ask & JARVIS tabs.
  *
- * Uses the embedded 100% offline Vosk + AudioRecord engine whenever the 41 MB Offline Voice Pack
- * is installed (works in full Airplane Mode with live word-by-word dictation and zero timeouts).
- * Falls back cleanly to Android's On-Device SpeechRecognizer (API 31+) / System SpeechRecognizer
- * (properly discoverable via AndroidManifest <queries>).
+ * Uses strict synchronous mic handoff (`JarvisVoiceService.inAppMicOwnsEngine`) so background
+ * service pauses never kill active in-app recording:
+ * 1. Modern Neural Offline ASR (Sherpa-ONNX Streaming Zipformer2 · ~68 MB)
+ * 2. Compact Offline Vosk ASR (~41 MB)
+ * 3. Android On-Device / System SpeechRecognizer fallback
  */
 class JarvisInAppVoiceController(
     private val app: TurnedOffApp,
@@ -27,6 +28,7 @@ class JarvisInAppVoiceController(
     private val context: Context = app.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private var systemRecognizer: SpeechRecognizer? = null
+    private var usingNeural = false
     private var usingVosk = false
     private var latestPartial = ""
 
@@ -40,6 +42,7 @@ class JarvisInAppVoiceController(
                 if (speaking) {
                     it.copy(mode = JarvisMode.SPEAKING)
                 } else {
+                    JarvisVoiceService.inAppMicOwnsEngine.set(false)
                     JarvisVoiceService.resumeAfterInApp(context)
                     it.copy(mode = if (it.isBackgroundRunning) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE)
                 }
@@ -47,13 +50,15 @@ class JarvisInAppVoiceController(
         }
     )
 
-    private val voskListener = object : VoskOfflineVoiceEngine.Listener {
+    private val offlineListener = object : VoskOfflineVoiceEngine.Listener {
         override fun onEngineReady(mode: VoskOfflineVoiceEngine.ListenMode) {
             mainHandler.post {
+                val engineLabel = if (usingNeural) "Neural Zipformer2 Dictation Active" else "Vosk Offline Dictation Active"
+                val readyHint = if (usingNeural) "Listening (Neural)... speak naturally." else "Listening offline... speak your question."
                 JarvisStateBus.update {
                     it.copy(
-                        engineStatus = "Vosk Offline Dictation Active",
-                        liveSubtitle = if (latestPartial.isBlank()) "Listening offline... speak your question." else "\"$latestPartial\""
+                        engineStatus = engineLabel,
+                        liveSubtitle = if (latestPartial.isBlank()) readyHint else "\"$latestPartial\""
                     )
                 }
             }
@@ -83,6 +88,7 @@ class JarvisInAppVoiceController(
                 val resolved = finalText.trim().ifBlank { latestPartial.trim() }
                 latestPartial = ""
                 if (!JarvisStateBus.state.value.isBackgroundRunning) {
+                    app.neuralVoiceEngine.stop()
                     app.voskEngine.stop()
                 }
                 if (resolved.isNotBlank()) {
@@ -100,6 +106,7 @@ class JarvisInAppVoiceController(
                     }
                     onTranscriptReady(cleanQuery)
                 } else {
+                    JarvisVoiceService.inAppMicOwnsEngine.set(false)
                     JarvisVoiceService.resumeAfterInApp(context)
                     JarvisStateBus.update {
                         it.copy(
@@ -113,6 +120,7 @@ class JarvisInAppVoiceController(
 
         override fun onEngineError(message: String) {
             mainHandler.post {
+                JarvisVoiceService.inAppMicOwnsEngine.set(false)
                 JarvisVoiceService.resumeAfterInApp(context)
                 JarvisStateBus.update {
                     it.copy(
@@ -131,26 +139,28 @@ class JarvisInAppVoiceController(
             stopSystemListeningInternal()
             latestPartial = ""
 
-            // Pause background wake service AND release Vosk AudioRecord cleanly so Neural SpeechRecognizer gets clean mic!
+            // Synchronously claim engine ownership BEFORE pauseForInApp so async intents NEVER kill in-app mic!
+            JarvisVoiceService.inAppMicOwnsEngine.set(true)
             JarvisVoiceService.pauseForInApp(context)
 
+            val neuralPaths = app.offlineVoiceModelManager.getNeuralModelPaths()
             val voskPath = app.offlineVoiceModelManager.getVoiceModelPath()
-            val preferNeural = app.preferences.settings.value.jarvisPreferNeuralVoice
+            val preferGoogleSpeech = app.preferences.settings.value.jarvisPreferNeuralVoice
 
-            if (!preferNeural && voskPath != null) {
-                startVoskDirect(voskPath)
-                return@post
+            if (!preferGoogleSpeech) {
+                if (neuralPaths != null && startNeuralDirect(neuralPaths)) return@post
+                if (voskPath != null && startVoskDirect(voskPath)) return@post
             }
 
-            // Smart Neural Hybrid: try Google Neural SpeechRecognizer (online or Android 12+ on-device) first!
+            // Fallback (or explicit Google Speech preference): try system SpeechRecognizer
+            app.neuralVoiceEngine.stop()
             app.voskEngine.stop()
             val sr = createBestSystemRecognizer(isOnline = !isOffline)
             if (sr == null) {
-                if (voskPath != null) {
-                    startVoskDirect(voskPath)
-                    return@post
-                }
-                val hint = "Install the 41 MB Offline Voice Pack in the JARVIS tab for built-in offline voice control."
+                if (neuralPaths != null && startNeuralDirect(neuralPaths)) return@post
+                if (voskPath != null && startVoskDirect(voskPath)) return@post
+                val hint = "Install the Neural Offline Voice Pack (~68 MB) in the JARVIS tab to talk offline & online!"
+                JarvisVoiceService.inAppMicOwnsEngine.set(false)
                 JarvisVoiceService.resumeAfterInApp(context)
                 JarvisStateBus.update {
                     it.copy(
@@ -162,12 +172,13 @@ class JarvisInAppVoiceController(
                 return@post
             }
 
+            usingNeural = false
             usingVosk = false
             JarvisStateBus.update {
                 it.copy(
                     mode = JarvisMode.COMMAND_LISTENING,
-                    liveSubtitle = "Listening... speak naturally.",
-                    engineStatus = if (isOffline) "On-Device Neural Voice Active" else "Google Neural Voice Active",
+                    liveSubtitle = "Listening... speak your question.",
+                    engineStatus = if (isOffline) "On-Device Speech Active" else "Google Speech Active",
                     statusNote = null
                 )
             }
@@ -222,6 +233,7 @@ class JarvisInAppVoiceController(
                             }
                             onTranscriptReady(finalQuery)
                         } else {
+                            JarvisVoiceService.inAppMicOwnsEngine.set(false)
                             JarvisVoiceService.resumeAfterInApp(context)
                             JarvisStateBus.update {
                                 it.copy(
@@ -249,22 +261,17 @@ class JarvisInAppVoiceController(
                             return
                         }
 
-                        // Seamless instant fallback to embedded Vosk when offline Google pack is missing or service fails!
-                        if (voskPath != null &&
-                            error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT &&
-                            error != SpeechRecognizer.ERROR_NO_MATCH
-                        ) {
-                            startVoskDirect(voskPath)
-                            return
-                        }
+                        if (neuralPaths != null && startNeuralDirect(neuralPaths)) return
+                        if (voskPath != null && startVoskDirect(voskPath)) return
 
+                        JarvisVoiceService.inAppMicOwnsEngine.set(false)
                         JarvisVoiceService.resumeAfterInApp(context)
                         val offlineErr = error == SpeechRecognizer.ERROR_NETWORK ||
                             error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
                             error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
                             error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
                         val msg = if (offlineErr || isOffline) {
-                            "Device speech failed offline. Open the JARVIS tab and tap Install Offline Voice Pack (41 MB) for 100% offline voice!"
+                            "Device speech unavailable offline. Install the Neural Voice Pack (~68 MB) in the JARVIS tab!"
                         } else {
                             "Couldn't hear speech. Tap the mic to try again."
                         }
@@ -272,7 +279,7 @@ class JarvisInAppVoiceController(
                             it.copy(
                                 mode = if (it.isBackgroundRunning) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE,
                                 liveSubtitle = msg,
-                                statusNote = if (offlineErr || isOffline) msg else null
+                                statusNote = msg
                             )
                         }
                     }
@@ -290,59 +297,88 @@ class JarvisInAppVoiceController(
                 systemRecognizer = sr
                 sr.startListening(intent)
             } catch (_: Throwable) {
-                if (voskPath != null) {
-                    startVoskDirect(voskPath)
-                } else {
-                    JarvisVoiceService.resumeAfterInApp(context)
-                    JarvisStateBus.update { it.copy(mode = JarvisMode.IDLE, liveSubtitle = "") }
+                if (neuralPaths != null && startNeuralDirect(neuralPaths)) return@post
+                if (voskPath != null && startVoskDirect(voskPath)) return@post
+                JarvisVoiceService.inAppMicOwnsEngine.set(false)
+                JarvisVoiceService.resumeAfterInApp(context)
+                JarvisStateBus.update {
+                    it.copy(
+                        mode = JarvisMode.IDLE,
+                        liveSubtitle = "Unable to start microphone.",
+                        statusNote = "Unable to start microphone."
+                    )
                 }
             }
         }
     }
 
-    private fun startVoskDirect(voskPath: String) {
+    private fun startNeuralDirect(paths: NeuralVoiceModelPaths): Boolean {
+        app.voskEngine.stop()
+        usingNeural = true
+        usingVosk = false
+        JarvisStateBus.update {
+            it.copy(
+                mode = JarvisMode.COMMAND_LISTENING,
+                liveSubtitle = "Listening (Neural)... speak naturally.",
+                engineStatus = "Neural Zipformer2 Dictation Active",
+                statusNote = null
+            )
+        }
+        val ok = app.neuralVoiceEngine.start(paths, VoskOfflineVoiceEngine.ListenMode.COMMAND_DICTATION, offlineListener)
+        if (!ok) {
+            usingNeural = false
+        }
+        return ok
+    }
+
+    private fun startVoskDirect(voskPath: String): Boolean {
+        app.neuralVoiceEngine.stop()
+        usingNeural = false
         usingVosk = true
         JarvisStateBus.update {
             it.copy(
                 mode = JarvisMode.COMMAND_LISTENING,
-                liveSubtitle = "Listening offline (Vosk)... speak your question.",
+                liveSubtitle = "Listening offline... speak your question.",
                 engineStatus = "Vosk Offline Dictation Active",
                 statusNote = null
             )
         }
-        val ok = app.voskEngine.start(voskPath, VoskOfflineVoiceEngine.ListenMode.COMMAND_DICTATION, voskListener)
+        val ok = app.voskEngine.start(voskPath, VoskOfflineVoiceEngine.ListenMode.COMMAND_DICTATION, offlineListener)
         if (!ok) {
             usingVosk = false
-            JarvisVoiceService.resumeAfterInApp(context)
-            JarvisStateBus.update {
-                it.copy(
-                    mode = if (it.isBackgroundRunning) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE,
-                    liveSubtitle = "Unable to open microphone."
-                )
-            }
         }
+        return ok
     }
 
     fun speak(text: String) {
-        if (text.isBlank()) return
+        if (text.isBlank()) {
+            JarvisVoiceService.inAppMicOwnsEngine.set(false)
+            JarvisVoiceService.resumeAfterInApp(context)
+            return
+        }
         speaker.speak(text)
     }
 
     fun finishDictationNow() {
-        if (usingVosk) {
-            app.voskEngine.forceFinishDictation()
-        } else if (latestPartial.isNotBlank()) {
-            val text = latestPartial.trim()
-            latestPartial = ""
-            stopSystemListeningInternal()
-            onTranscriptReady(text)
+        when {
+            usingNeural -> app.neuralVoiceEngine.forceFinishDictation()
+            usingVosk -> app.voskEngine.forceFinishDictation()
+            latestPartial.isNotBlank() -> {
+                val text = SpokenTextNormalizer.normalize(latestPartial.trim()).ifBlank { latestPartial.trim() }
+                latestPartial = ""
+                stopSystemListeningInternal()
+                onTranscriptReady(text)
+            }
+            else -> stopAll()
         }
     }
 
     fun stopAll() {
         mainHandler.post {
             stopSystemListeningInternal()
+            JarvisVoiceService.inAppMicOwnsEngine.set(false)
             if (!JarvisStateBus.state.value.isBackgroundRunning) {
+                app.neuralVoiceEngine.stop()
                 app.voskEngine.stop()
             } else {
                 JarvisVoiceService.resumeAfterInApp(context)
@@ -359,6 +395,7 @@ class JarvisInAppVoiceController(
 
     fun release() {
         mainHandler.post {
+            JarvisVoiceService.inAppMicOwnsEngine.set(false)
             stopSystemListeningInternal()
             speaker.shutdown()
         }

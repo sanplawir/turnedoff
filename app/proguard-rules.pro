@@ -29,6 +29,10 @@
 -dontwarn org.vosk.**
 -dontwarn com.sun.jna.**
 
+# Keep Sherpa-ONNX neural streaming ASR native JNI classes & constructors
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**
+
 # Keep Kotlin Coroutines Main dispatcher service cleanly
 -keep class kotlinx.coroutines.android.AndroidDispatcherFactory { *; }
 -keep class kotlinx.coroutines.android.AndroidExceptionPreHandler { *; }

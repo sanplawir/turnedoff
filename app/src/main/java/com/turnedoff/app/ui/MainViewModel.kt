@@ -66,6 +66,7 @@ data class MainUiState(
     val isScanningModels: Boolean = false,
     val jarvisVoiceState: JarvisVoiceState = JarvisVoiceState(),
     val isOfflineVoicePackInstalled: Boolean = false,
+    val isNeuralVoicePackInstalled: Boolean = false,
     val offlineVoicePackBytes: Long = 0L,
     val isDownloadingVoicePack: Boolean = false,
     val voicePackProgress: Float = 0f,
@@ -269,6 +270,7 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                 val queue = db.getAllQueuedQueries()
                 val installedModels = modelManager.listInstalledModels()
                 val modelsSize = installedModels.sumOf { it.sizeBytes }
+                val neuralPackReady = offlineVoiceModelManager.isNeuralModelInstalled()
                 val voicePackReady = offlineVoiceModelManager.isVoiceModelInstalled()
                 val voicePackBytes = offlineVoiceModelManager.getInstalledSizeBytes()
 
@@ -304,6 +306,7 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                         installedModels = installedModels,
                         modelsSizeBytes = modelsSize,
                         isOfflineVoicePackInstalled = voicePackReady,
+                        isNeuralVoicePackInstalled = neuralPackReady,
                         offlineVoicePackBytes = voicePackBytes,
                         statusBanner = autoDetectedBanner ?: it.statusBanner
                     )
@@ -409,6 +412,8 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                     }
                     inAppVoice.speak(toSpeak)
                 } else if (fromVoice) {
+                    JarvisVoiceService.inAppMicOwnsEngine.set(false)
+                    JarvisVoiceService.resumeAfterInApp(app)
                     JarvisStateBus.update {
                         it.copy(
                             mode = if (it.isBackgroundRunning) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE,
@@ -418,6 +423,8 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                 }
             } catch (_: Throwable) {
                 if (fromVoice) {
+                    JarvisVoiceService.inAppMicOwnsEngine.set(false)
+                    JarvisVoiceService.resumeAfterInApp(app)
                     JarvisStateBus.update {
                         it.copy(
                             mode = if (it.isBackgroundRunning) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE,
@@ -449,13 +456,49 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
         prefs.setJarvisBackgroundEnabled(enabled)
         if (enabled) {
             if (!offlineVoiceModelManager.isVoiceModelInstalled() && _uiState.value.networkStatus.isOnline && !_uiState.value.isDownloadingVoicePack) {
-                downloadOfflineVoicePack(autoRestartBackground = true)
+                downloadNeuralVoicePack(autoRestartBackground = true)
             }
             runCatching { JarvisVoiceService.startBackground(app) }
                 .onFailure { showBanner("Enable Microphone permission to run JARVIS in the background.") }
         } else {
             JarvisVoiceService.stopBackground(app)
             showBanner("Background JARVIS listening turned off.")
+        }
+    }
+
+    fun downloadNeuralVoicePack(autoRestartBackground: Boolean = false) {
+        if (_uiState.value.isDownloadingVoicePack) return
+        if (!_uiState.value.networkStatus.isOnline) {
+            showBanner("Connect to Wi-Fi or data once to download the ~68 MB Neural Zipformer2 Voice Pack.")
+            return
+        }
+        voicePackJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isDownloadingVoicePack = true,
+                    voicePackProgress = 0f,
+                    voicePackStatusText = "Starting Neural Zipformer2 download (~68 MB)..."
+                )
+            }
+            val result = offlineVoiceModelManager.downloadAndInstallNeuralModel { _, pct, detail ->
+                _uiState.update {
+                    it.copy(voicePackProgress = pct, voicePackStatusText = detail)
+                }
+            }
+            _uiState.update {
+                it.copy(isDownloadingVoicePack = false, voicePackProgress = 0f, voicePackStatusText = "")
+            }
+            if (result.isSuccess) {
+                app.neuralVoiceEngine.shutdown()
+                app.voskEngine.shutdown()
+                showBanner("Modern Neural Zipformer2 Voice Pack installed! Ultra-accurate offline voice is active.")
+                refreshAllState()
+                if (autoRestartBackground || prefs.settings.value.jarvisBackgroundEnabled) {
+                    runCatching { JarvisVoiceService.startBackground(app) }
+                }
+            } else {
+                showBanner("Neural voice install failed: ${result.exceptionOrNull()?.message ?: "Network error"}")
+            }
         }
     }
 
@@ -483,7 +526,7 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
             }
             if (result.isSuccess) {
                 app.voskEngine.shutdown()
-                showBanner("100% Offline Voice Pack installed! Fast real-time voice ready offline & online.")
+                showBanner("Compact Offline Voice Pack installed! Fast real-time voice ready offline & online.")
                 refreshAllState()
                 if (autoRestartBackground || prefs.settings.value.jarvisBackgroundEnabled) {
                     runCatching { JarvisVoiceService.startBackground(app) }
@@ -509,6 +552,7 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
 
     fun deleteOfflineVoicePack() {
         viewModelScope.launch(Dispatchers.IO) {
+            app.neuralVoiceEngine.shutdown()
             app.voskEngine.shutdown()
             offlineVoiceModelManager.deleteVoiceModel()
             refreshAllState()

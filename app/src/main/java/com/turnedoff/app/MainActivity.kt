@@ -394,6 +394,7 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                         }
                     },
                     onStopVoice = vm::stopInAppVoice,
+                    onDownloadNeuralVoicePack = { vm.downloadNeuralVoicePack(autoRestartBackground = false) },
                     onDownloadOfflineVoicePack = { vm.downloadOfflineVoicePack(autoRestartBackground = false) },
                     onCancelVoicePackDownload = vm::cancelVoicePackDownload,
                     onDeleteOfflineVoicePack = vm::deleteOfflineVoicePack,

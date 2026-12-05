@@ -82,32 +82,46 @@ class OnDeviceLlmEngine(private val context: Context) {
                 )
             }
 
-            val prompt = if (topArticles.isNotEmpty() && !allowDeviceActionTags) {
+            // CRITICAL FIX: NEVER inject device-action tags into casual/informational Q&A or grounded RAG!
+            val includeActionClassifier = allowDeviceActionTags &&
+                topArticles.isEmpty() &&
+                shouldOfferDeviceActionClassifier(userQuery)
+
+            val prompt = if (topArticles.isNotEmpty()) {
                 buildGroundedDeepPrompt(
                     userQuery = userQuery,
                     articles = topArticles,
                     intent = retrieval.intent,
                     recentHistory = recentHistory
                 )
-            } else if (topArticles.isNotEmpty()) {
-                buildGroundedDeepPrompt(
-                    userQuery = userQuery,
-                    articles = topArticles,
-                    intent = retrieval.intent,
-                    recentHistory = recentHistory,
-                    allowDeviceActionTags = true
-                )
             } else {
                 buildUnrestrictedDeepPrompt(
                     userQuery = userQuery,
                     isOfflineRealtime = !isOnline && looksLikeRealtime,
                     recentHistory = recentHistory,
-                    allowDeviceActionTags = allowDeviceActionTags
+                    allowDeviceActionTags = includeActionClassifier
                 )
             }
 
-            val rawGenerated = runInferenceSafe(modelFile!!.absolutePath, prompt, maxTokens)
-            val generated = rawGenerated?.let { sanitizeGeneratedAnswer(it) }
+            var rawGenerated = runInferenceSafe(modelFile!!.absolutePath, prompt, maxTokens)
+            var generated = rawGenerated?.let { sanitizeGeneratedAnswer(it) }
+
+            // Safety recovery: if action-classifier prompt produced an invalid fake tag like [ACTION:HISTORICAL_Director]
+            // that strips to blank, re-run immediately as pure Q&A with ZERO action tags!
+            if (includeActionClassifier && !generated.isNullOrBlank() &&
+                com.turnedoff.app.voice.JarvisDeviceCommandExecutor.parseLlmActionTag(generated) == null &&
+                com.turnedoff.app.voice.JarvisDeviceCommandExecutor.stripActionTags(generated).isBlank()
+            ) {
+                val purePrompt = buildUnrestrictedDeepPrompt(
+                    userQuery = userQuery,
+                    isOfflineRealtime = !isOnline && looksLikeRealtime,
+                    recentHistory = recentHistory,
+                    allowDeviceActionTags = false
+                )
+                rawGenerated = runInferenceSafe(modelFile.absolutePath, purePrompt, maxTokens)
+                generated = rawGenerated?.let { sanitizeGeneratedAnswer(it) }
+            }
+
             if (!generated.isNullOrBlank()) {
                 val showOfflineNote = !isOnline && looksLikeRealtime && topArticles.isEmpty()
                 val finalAnswer = if (showOfflineNote) {
@@ -331,6 +345,27 @@ class OnDeviceLlmEngine(private val context: Context) {
             "\\n\\s*(User|Human|Question|Assistant|JARVIS)\\s*:",
             RegexOption.IGNORE_CASE
         )
+
+        private val informationalQuestionStartRegex = Regex(
+            "^(who|what|when|where|why|which|whose|whom|how|explain|describe|define|tell\\s+me\\s+about|summarize|compare|is|are|was|were|did|do|does|can\\s+you\\s+explain|could\\s+you\\s+explain)\\b",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val imperativeDeviceCueRegex = Regex(
+            "\\b(open|launch|start|search|play|watch|alarm|wake|timer|countdown|flashlight|torch|wifi|wi-fi|bluetooth|settings|camera|spotify|youtube|google|maps|music|song|track|brightness|volume|remind\\s+me\\s+in)\\b",
+            RegexOption.IGNORE_CASE
+        )
+
+        /**
+         * Returns true ONLY when a query looks like an imperative device command rather than
+         * a casual or informational question, preventing Qwen from hallucinating [ACTION:...] tags on Q&A.
+         */
+        fun shouldOfferDeviceActionClassifier(userQuery: String): Boolean {
+            val trimmed = userQuery.trim()
+            if (trimmed.isEmpty()) return false
+            if (informationalQuestionStartRegex.containsMatchIn(trimmed)) return false
+            return imperativeDeviceCueRegex.containsMatchIn(trimmed)
+        }
 
         fun isRealtimeOrBreakingQuery(query: String): Boolean {
             return realtimeRegex.containsMatchIn(query.lowercase(Locale.US))
