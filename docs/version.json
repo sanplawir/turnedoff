@@ -1,8 +1,8 @@
 {
-  "versionCode": 5,
-  "versionName": "1.3.0",
-  "releaseNotes": "v1.3.0 — Major Offline Voice, Auto-Update, Auto-Model Detection & Vault Reliability Update: (1) Rebuilt offline Vosk voice engine with dedicated Grammar Mode for instant offline 'Jarvis Assemble' wake detection, background model loading, synchronized AudioRecord cleanup, live mic meter, 1-tap Send button, and reliable floating robot popup answers that stay visible instead of disappearing; (2) Automatic In-App Self-Updater: detects new versions immediately on startup, downloads & SHA-256 verifies the APK inside the app, and launches Android installer so you just install & restart; (3) Automatic On-Device LLM Model Detection across app storage, Downloads, Documents, and folders; (4) Fixed crash when adding custom URLs/webpages to the Offline Knowledge Vault with RSS/Atom autodiscovery and direct offline webpage saving.",
-  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.3.0/turnedoff-arm64.apk",
+  "versionCode": 6,
+  "versionName": "1.3.1",
+  "releaseNotes": "v1.3.1 — Anti-Hallucination & Strict Topic-Isolation Fix: Eliminated local LLM circling back to previous questions by creating a fresh per-turn MediaPipe LlmInferenceSession (100% clean KV cache every query) with low-temperature sampling (0.22 / topK 24), strict topic-isolation follow-up gating (zero prior chat history injected when switching topics), ekv1280-safe prompt budgets, and role/token leak sanitization. Includes all v1.3.0 features (Vosk offline grammar wake-word, SHA-256 in-app self-updater, automatic on-device LLM model detection, and crash-proof URL/RSS vault).",
+  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.3.1/turnedoff-arm64.apk",
   "siteUrl": "https://sanplawir.github.io/turnedoff/",
-  "sha256": "4f34fdb2054091fd9735c220fe205aa9a5a57daf6da982ed0b31eee694c6496f"
+  "sha256": "c6fdfbae907da1afb8dabd734e0dc6f641e2f6dc93f0c954f7e262c707669c88"
 }

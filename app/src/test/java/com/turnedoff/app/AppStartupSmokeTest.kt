@@ -88,23 +88,32 @@ class AppStartupSmokeTest {
             !app.ragEngine.retrieve("Why do people procrastinate?").hasStrongMatch
         )
 
-        // Verify multi-turn conversation history formatting in OnDeviceLlmEngine
-        val deepPrompt = app.llmEngine.buildUnrestrictedDeepPrompt(
-            userQuery = "Can you explain the second point more simply?",
-            isOfflineRealtime = false,
-            recentHistory = listOf(
-                com.turnedoff.app.data.ChatMessage(
-                    role = com.turnedoff.app.data.MessageRole.USER,
-                    content = "Why does gravity bend light?"
-                ),
-                com.turnedoff.app.data.ChatMessage(
-                    role = com.turnedoff.app.data.MessageRole.ASSISTANT,
-                    content = "Massive objects curve spacetime, so light follows curved geodesics."
-                )
+        // Verify strict topic-isolated follow-up context in OnDeviceLlmEngine
+        val sampleHistory = listOf(
+            com.turnedoff.app.data.ChatMessage(
+                role = com.turnedoff.app.data.MessageRole.USER,
+                content = "Why does gravity bend light?"
+            ),
+            com.turnedoff.app.data.ChatMessage(
+                role = com.turnedoff.app.data.MessageRole.ASSISTANT,
+                content = "Massive objects curve spacetime, so light follows curved geodesics."
             )
         )
-        assertTrue(deepPrompt.contains("Recent Conversation:"))
-        assertTrue(deepPrompt.contains("curve spacetime"))
+        val followUpPrompt = app.llmEngine.buildUnrestrictedDeepPrompt(
+            userQuery = "Can you explain the second point more simply?",
+            isOfflineRealtime = false,
+            recentHistory = sampleHistory
+        )
+        assertTrue(followUpPrompt.contains("Previous topic context"))
+        assertTrue(followUpPrompt.contains("curve spacetime"))
+
+        val unrelatedPrompt = app.llmEngine.buildUnrestrictedDeepPrompt(
+            userQuery = "What is the capital of Japan?",
+            isOfflineRealtime = false,
+            recentHistory = sampleHistory
+        )
+        assertTrue(!unrelatedPrompt.contains("curve spacetime"))
+        assertTrue(!unrelatedPrompt.contains("gravity"))
 
         // Verify explicit non-reflective ViewModel factory works
         val vm = MainViewModel.factory(app).create(MainViewModel::class.java)

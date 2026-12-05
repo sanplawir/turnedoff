@@ -3,8 +3,10 @@ package com.turnedoff.app
 import com.turnedoff.app.ai.LocalDeterministicSolver
 import com.turnedoff.app.ai.ModelManager
 import com.turnedoff.app.ai.OnDeviceLlmEngine
+import com.turnedoff.app.data.ChatMessage
 import com.turnedoff.app.data.FeedCategory
 import com.turnedoff.app.data.InstalledModel
+import com.turnedoff.app.data.MessageRole
 import com.turnedoff.app.data.ModelCatalogItem
 import com.turnedoff.app.sync.BroadKnowledgeFetcher
 import com.turnedoff.app.sync.NewsSyncRepository
@@ -318,5 +320,37 @@ class JarvisEngineAndVoiceTest {
         assertEquals("science.example.org", pageArticle.sourceName)
         assertTrue(pageArticle.content.contains("qubits"))
         assertFalse(pageArticle.content.contains("color:red"))
+    }
+
+    @Test
+    fun enforcesStrictTopicIsolationPromptBudgetAndOutputSanitization() {
+        val history = listOf(
+            ChatMessage(role = MessageRole.USER, content = "How does photosynthesis work in plants?"),
+            ChatMessage(role = MessageRole.ASSISTANT, content = "Plants convert sunlight, water, and carbon dioxide into glucose and oxygen.")
+        )
+
+        // Switching to a completely different topic MUST NOT inject any previous chat history
+        assertFalse(OnDeviceLlmEngine.isFollowUpQuestion("Who invented the airplane?", history[0].content))
+        assertFalse(OnDeviceLlmEngine.isFollowUpQuestion("Explain black holes simply", history[0].content))
+        val newTopicContext = OnDeviceLlmEngine.buildSingleFollowUpContextIfRelevant("Who invented the airplane?", history)
+        assertEquals("", newTopicContext)
+
+        // Genuine follow-up questions MUST attach only the compact single previous context note (never raw User:/JARVIS:)
+        assertTrue(OnDeviceLlmEngine.isFollowUpQuestion("Explain more", history[0].content))
+        assertTrue(OnDeviceLlmEngine.isFollowUpQuestion("Why does that happen?", history[0].content))
+        val followUpContext = OnDeviceLlmEngine.buildSingleFollowUpContextIfRelevant("Why is it important?", history)
+        assertTrue(followUpContext.contains("photosynthesis"))
+        assertFalse(followUpContext.contains("User:"))
+        assertFalse(followUpContext.contains("JARVIS:"))
+
+        // Prompt budget clamp strictly fits inside ekv1280 safety ceiling and preserves current question
+        val oversized = "A".repeat(4000)
+        val clamped = OnDeviceLlmEngine.clampPromptToSafeBudget(oversized, "What is gravity?")
+        assertTrue(clamped.length <= OnDeviceLlmEngine.MAX_PROMPT_CHARS)
+        assertTrue(clamped.endsWith("Current question to answer now: What is gravity?"))
+
+        // Output sanitizer strips ChatML tokens and hallucinated next-turn role transcripts
+        val messy = "JARVIS: Gravity curves spacetime.<|im_end|>\nUser: Tell me about cats\nJARVIS: Cats are mammals."
+        assertEquals("Gravity curves spacetime.", OnDeviceLlmEngine.sanitizeGeneratedAnswer(messy))
     }
 }

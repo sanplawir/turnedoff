@@ -4,6 +4,7 @@ package com.turnedoff.app.ai
 
 import android.content.Context
 import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.google.mediapipe.tasks.genai.llminference.LlmInferenceSession
 import com.turnedoff.app.data.Article
 import com.turnedoff.app.data.ChatMessage
 import com.turnedoff.app.data.Citation
@@ -18,9 +19,11 @@ import java.util.Locale
 /**
  * JARVIS unified AI engine inside turnedoff:
  * 1. Deterministic exact solver (math, percentages, sqrt, clock/date, greetings).
- * 2. Deep Multi-Turn Local LLM Reasoning (MediaPipe GenAI) with full conversation memory
- *    and strict anti-disguise grounding — only injects high-precision vault references
- *    and instructs JARVIS to ignore tangential notes and answer the true depth & scope.
+ * 2. Anti-Hallucination Local LLM Engine (MediaPipe GenAI):
+ *    - Fresh LlmInferenceSession per query (100% clean KV cache every turn) with low temperature (0.22f) & tight topK (24).
+ *    - Strict Topic Isolation: injects ZERO prior chat history when the user changes topics (eliminating circling back).
+ *      Only attaches a compact 1-turn context note when the query is a verified follow-up.
+ *    - Strict ekv1280 prompt budget (<= 1,550 chars) and output sanitizer to prevent token overflow & role leakage.
  * 3. Honest OfflineSynthesizer fallback when no local LLM is installed yet.
  */
 class OnDeviceLlmEngine(private val context: Context) {
@@ -59,10 +62,10 @@ class OnDeviceLlmEngine(private val context: Context) {
             retrieval.hasStrongMatch &&
             retrieval.scoredArticles.isNotEmpty()
 
-        // Tier 2: When a local LLM is active, ALWAYS let JARVIS reason deeply with conversation context!
+        // Tier 2: Local LLM via clean per-turn LlmInferenceSession with strict topic isolation
         if (hasUsableModel) {
             val topArticles = if (hasHighPrecisionVaultHits) {
-                retrieval.scoredArticles.map { it.article }.take(3)
+                retrieval.scoredArticles.map { it.article }.take(MAX_GROUNDED_ARTICLES)
             } else {
                 emptyList()
             }
@@ -93,7 +96,8 @@ class OnDeviceLlmEngine(private val context: Context) {
                 )
             }
 
-            val generated = runInferenceSafe(modelFile!!.absolutePath, prompt, maxTokens)
+            val rawGenerated = runInferenceSafe(modelFile!!.absolutePath, prompt, maxTokens)
+            val generated = rawGenerated?.let { sanitizeGeneratedAnswer(it) }
             if (!generated.isNullOrBlank()) {
                 val showOfflineNote = !isOnline && looksLikeRealtime && topArticles.isEmpty()
                 val finalAnswer = if (showOfflineNote) {
@@ -102,7 +106,6 @@ class OnDeviceLlmEngine(private val context: Context) {
                     generated
                 }
 
-                // Only attach Citation Cards if sources genuinely matched AND weren't ignored
                 val finalCitations = if (topArticles.isNotEmpty() &&
                     (retrieval.intent == QueryIntent.NEWS_BRIEFING || generated.contains("[1]") || topArticles.any { LocalRagSearchEngine.isEncyclopediaSource(it.sourceName) })
                 ) {
@@ -114,7 +117,7 @@ class OnDeviceLlmEngine(private val context: Context) {
                 val label = when {
                     justLearnedOnline && finalCitations.isNotEmpty() -> "JARVIS · ${activeModelName ?: "Local LLM"} · Learned & Grounded"
                     finalCitations.isNotEmpty() -> "JARVIS · ${activeModelName ?: "Local LLM"} · Grounded"
-                    else -> "JARVIS · ${activeModelName ?: "Local LLM"} · Deep Reasoning"
+                    else -> "JARVIS · ${activeModelName ?: "Local LLM"} · Local Reasoning"
                 }
 
                 return SynthesisResponse(
@@ -156,7 +159,19 @@ class OnDeviceLlmEngine(private val context: Context) {
             try {
                 mutex.withLock {
                     val llm = getOrCreateInference(modelPath, maxTokens)
-                    llm.generateResponse(prompt)?.trim()
+                    // Create a fresh LlmInferenceSession per query so KV-cache state is 100% wiped
+                    // between questions and low-temperature sampling prevents hallucinations.
+                    val sessionOptions = LlmInferenceSession.LlmInferenceSessionOptions.builder()
+                        .setTemperature(LOW_HALLUCINATION_TEMPERATURE)
+                        .setTopK(LOW_HALLUCINATION_TOP_K)
+                        .setTopP(LOW_HALLUCINATION_TOP_P)
+                        .setRandomSeed((System.nanoTime() and 0x7FFFFFFFL).toInt())
+                        .build()
+
+                    LlmInferenceSession.createFromOptions(llm, sessionOptions).use { session ->
+                        session.addQueryChunk(prompt)
+                        session.generateResponse()?.trim()
+                    }
                 }
             } catch (_: Throwable) {
                 release()
@@ -174,9 +189,12 @@ class OnDeviceLlmEngine(private val context: Context) {
         inference = null
         loadedModelPath = null
 
+        // Keep maxTokens safely inside ekv1280 (1,280 total token KV cache) to prevent repetition & drift
+        val safeMaxTokens = maxTokens.coerceIn(512, SAFE_KV_MAX_TOKENS)
         val options = LlmInference.LlmInferenceOptions.builder()
             .setModelPath(modelPath)
-            .setMaxTokens(maxTokens.coerceIn(512, 1536))
+            .setMaxTokens(safeMaxTokens)
+            .setMaxTopK(40)
             .build()
 
         val created = LlmInference.createFromOptions(context.applicationContext, options)
@@ -199,39 +217,40 @@ class OnDeviceLlmEngine(private val context: Context) {
         intent: QueryIntent,
         recentHistory: List<ChatMessage>
     ): String {
-        val historyBlock = formatHistoryBlock(recentHistory)
+        val followUpContext = buildSingleFollowUpContextIfRelevant(userQuery, recentHistory)
         val contextBlock = buildString {
-            articles.forEachIndexed { idx, article ->
+            articles.take(MAX_GROUNDED_ARTICLES).forEachIndexed { idx, article ->
                 val date = OfflineSynthesizer.formatShortDate(article.publishedAt)
-                val body = article.content.ifBlank { article.summary }.take(600)
-                appendLine("[${idx + 1}] ${article.title} (${article.sourceName}, $date)")
-                appendLine(body)
-                appendLine()
+                val body = article.content.ifBlank { article.summary }
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .take(MAX_ARTICLE_SNIPPET_CHARS)
+                appendLine("[${idx + 1}] ${article.title.take(100)} (${article.sourceName}, $date): $body")
             }
-        }
+        }.trim()
 
-        val groundingGuidance = if (intent == QueryIntent.NEWS_BRIEFING) {
-            "Synthesize a clear, direct briefing from the relevant notes below and cite inline as [1], [2]. Do not invent facts outside the sources."
+        val rule = if (intent == QueryIntent.NEWS_BRIEFING) {
+            "Answer ONLY the current question using the verified notes below (cite [1], [2]). Do NOT invent facts outside the notes."
         } else {
-            "First understand the true depth, nuance, and full scope of the user's question. Use a reference note below ONLY if it directly and accurately answers the question (citing [1], [2]); if any note is tangential or irrelevant, completely ignore it and answer thoroughly using your own reasoning."
+            "Answer ONLY the current question directly, accurately, and concisely. Use a reference note ONLY if it directly answers the current question (cite [1], [2]). Never repeat previous topics and do NOT invent names, dates, or statistics—if unsure, say so honestly."
         }
 
-        return buildString {
-            appendLine("You are JARVIS, a deeply insightful, warm, accurate AI companion running locally on the user's Android phone.")
-            appendLine(groundingGuidance)
-            appendLine("Never disguise loosely related keyword matches as an answer.")
-            if (historyBlock.isNotBlank()) {
+        val raw = buildString {
+            appendLine("You are JARVIS, an accurate, honest local AI assistant.")
+            appendLine(rule)
+            if (followUpContext.isNotBlank()) {
                 appendLine()
-                appendLine("Recent Conversation:")
-                appendLine(historyBlock)
+                appendLine(followUpContext)
+            }
+            if (contextBlock.isNotBlank()) {
+                appendLine()
+                appendLine("Verified Reference Notes:")
+                appendLine(contextBlock)
             }
             appendLine()
-            appendLine("Optional Verified Reference Notes:")
-            appendLine(contextBlock)
-            appendLine("User: $userQuery")
-            appendLine()
-            append("JARVIS:")
+            append("Current question to answer now: ${userQuery.trim()}")
         }
+        return clampPromptToSafeBudget(raw, userQuery)
     }
 
     internal fun buildUnrestrictedDeepPrompt(
@@ -239,46 +258,148 @@ class OnDeviceLlmEngine(private val context: Context) {
         isOfflineRealtime: Boolean,
         recentHistory: List<ChatMessage>
     ): String {
-        val historyBlock = formatHistoryBlock(recentHistory)
-        val realtimeRule = if (isOfflineRealtime) {
-            "The user is currently OFFLINE and this question may involve live or breaking information. Share thoughtful context and reasoning without fabricating live scores, weather, prices, or current events."
+        val followUpContext = buildSingleFollowUpContextIfRelevant(userQuery, recentHistory)
+        val guidance = if (isOfflineRealtime) {
+            "Answer ONLY the current question. The user is OFFLINE—do NOT invent live scores, weather, prices, or current events; explain honestly what cannot be verified offline."
         } else {
-            "Understand the full depth, context, and intent behind the user's question. Provide a thoughtful, well-structured, direct answer that explains the 'why' and 'how' clearly—not a shallow keyword response."
+            "Answer ONLY the current question directly, accurately, and concisely. Never repeat previous topics. Do NOT invent names, dates, statistics, or facts—if you are not sure, state honestly that you are unsure."
         }
-        return buildString {
-            appendLine("You are JARVIS, a smart, empathetic, accurate AI friend running 100% locally on the user's Android phone.")
-            appendLine(realtimeRule)
-            appendLine("Never fabricate citations or pretend to know facts you are unsure about.")
-            if (historyBlock.isNotBlank()) {
-                appendLine()
-                appendLine("Recent Conversation:")
-                appendLine(historyBlock)
-            }
-            appendLine()
-            appendLine("User: $userQuery")
-            appendLine()
-            append("JARVIS:")
-        }
-    }
 
-    internal fun formatHistoryBlock(recentHistory: List<ChatMessage>): String {
-        if (recentHistory.isEmpty()) return ""
-        return recentHistory
-            .takeLast(6)
-            .joinToString("\n") { msg ->
-                val speaker = if (msg.role == MessageRole.USER) "User" else "JARVIS"
-                "$speaker: ${msg.content.replace("\n", " ").take(260)}"
+        val raw = buildString {
+            appendLine("You are JARVIS, an accurate, honest local AI assistant.")
+            appendLine(guidance)
+            if (followUpContext.isNotBlank()) {
+                appendLine()
+                appendLine(followUpContext)
             }
+            appendLine()
+            append("Current question to answer now: ${userQuery.trim()}")
+        }
+        return clampPromptToSafeBudget(raw, userQuery)
     }
 
     companion object {
+        const val SAFE_KV_MAX_TOKENS = 1024
+        const val MAX_PROMPT_CHARS = 1550
+        private const val MAX_GROUNDED_ARTICLES = 2
+        private const val MAX_ARTICLE_SNIPPET_CHARS = 340
+        private const val LOW_HALLUCINATION_TEMPERATURE = 0.22f
+        private const val LOW_HALLUCINATION_TOP_K = 24
+        private const val LOW_HALLUCINATION_TOP_P = 0.85f
+
         private val realtimeRegex = Regex(
             "\\b(today|today's|yesterday|tonight|right now|currently|breaking|latest|recent news|headlines|weather|forecast|stock price|bitcoin price|score|who won|election results|happening now)\\b",
             RegexOption.IGNORE_CASE
         )
 
+        private val explicitFollowUpPhraseRegex = Regex(
+            "^(and\\b|but\\b|so\\b|why\\b|how so\\b|explain more|tell me more|more details|elaborate|continue|go on|keep going|give an example|give me an example|for example|simplify|can you simplify|can you explain (the |that |this |it )?.*(simply|more|again|point)|what about|how about|what does that mean|what does it mean|how does that work|how does it work|why does that|why is that|why is it|compare them|in simpler terms|shorter please|longer please)",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val unresolvedPronounRegex = Regex(
+            "\\b(it|its|that|this|they|them|their|those|these|he|him|his|she|her|the previous|above|earlier)\\b",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val leakedEndTokensRegex = Regex(
+            "<\\|im_end\\|>|<\\|im_start\\|>|<\\|endoftext\\|>|<end_of_turn>|<start_of_turn>|</s>",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val leakedRoleTurnRegex = Regex(
+            "\\n\\s*(User|Human|Question|Assistant|JARVIS)\\s*:",
+            RegexOption.IGNORE_CASE
+        )
+
         fun isRealtimeOrBreakingQuery(query: String): Boolean {
             return realtimeRegex.containsMatchIn(query.lowercase(Locale.US))
+        }
+
+        /**
+         * Strict Topic-Isolation Gate:
+         * Returns true ONLY when [currentQuery] is genuinely a follow-up to [lastUserQuestion].
+         * Changing topics returns false -> ZERO previous chat history is injected into the LLM prompt.
+         */
+        fun isFollowUpQuestion(currentQuery: String, lastUserQuestion: String?): Boolean {
+            val q = currentQuery.trim()
+            val prev = lastUserQuestion?.trim().orEmpty()
+            if (q.isBlank() || prev.isBlank()) return false
+
+            val words = q.split(Regex("\\s+")).filter { it.isNotBlank() }
+            if (explicitFollowUpPhraseRegex.containsMatchIn(q)) return true
+
+            // Short question with an unresolved back-reference pronoun (e.g. "Why does it happen?")
+            if (words.size <= 10 && unresolvedPronounRegex.containsMatchIn(q)) {
+                val qTerms = LocalRagSearchEngine.extractSearchTerms(q).toSet()
+                // If the question introduces 3+ brand-new content terms that don't overlap with prev, treat as new topic
+                val prevTerms = LocalRagSearchEngine.extractSearchTerms(prev).toSet()
+                val overlap = qTerms.intersect(prevTerms).size
+                if (overlap > 0 || qTerms.size <= 2) {
+                    return true
+                }
+            }
+
+            // Substantial shared topic keywords (>= 2 meaningful non-stopword terms in common)
+            val currentTerms = LocalRagSearchEngine.extractSearchTerms(q).toSet()
+            val prevTerms = LocalRagSearchEngine.extractSearchTerms(prev).toSet()
+            if (currentTerms.size >= 2 && currentTerms.intersect(prevTerms).size >= 2) {
+                return true
+            }
+
+            return false
+        }
+
+        /**
+         * Builds at most ONE compact previous topic context note (NEVER a raw User:/JARVIS: transcript),
+         * and ONLY when [isFollowUpQuestion] confirms the user is continuing the previous topic.
+         */
+        fun buildSingleFollowUpContextIfRelevant(
+            userQuery: String,
+            recentHistory: List<ChatMessage>
+        ): String {
+            if (recentHistory.isEmpty()) return ""
+            val lastUserIdx = recentHistory.indexOfLast { it.role == MessageRole.USER }
+            if (lastUserIdx < 0) return ""
+            val lastUser = recentHistory[lastUserIdx]
+            if (!isFollowUpQuestion(userQuery, lastUser.content)) {
+                return ""
+            }
+            val lastAssistant = recentHistory
+                .drop(lastUserIdx + 1)
+                .firstOrNull { it.role == MessageRole.ASSISTANT }
+
+            val compactPrevQ = lastUser.content.replace(Regex("\\s+"), " ").trim().take(120)
+            val compactPrevA = lastAssistant?.content
+                ?.replace(Regex("\\s+"), " ")
+                ?.trim()
+                ?.take(180)
+                .orEmpty()
+
+            return if (compactPrevA.isNotBlank()) {
+                "Previous topic context (use ONLY because this is a follow-up): Earlier question was \"$compactPrevQ\" and brief answer was \"$compactPrevA\"."
+            } else {
+                "Previous topic context (use ONLY because this is a follow-up): Earlier question was \"$compactPrevQ\"."
+            }
+        }
+
+        fun clampPromptToSafeBudget(prompt: String, userQuery: String): String {
+            if (prompt.length <= MAX_PROMPT_CHARS) return prompt
+            val suffix = "\n\nCurrent question to answer now: ${userQuery.trim()}"
+            val headBudget = (MAX_PROMPT_CHARS - suffix.length - 4).coerceAtLeast(120)
+            return prompt.take(headBudget).trimEnd() + "..." + suffix
+        }
+
+        fun sanitizeGeneratedAnswer(raw: String): String {
+            var cleaned = raw.replace(leakedEndTokensRegex, "")
+            // Remove leading "JARVIS:" / "Assistant:" echo if present
+            cleaned = cleaned.replace(Regex("^\\s*(JARVIS|Assistant)\\s*:\\s*", RegexOption.IGNORE_CASE), "")
+            // Stop immediately if a small model starts hallucinating a fake subsequent turn
+            val turnLeak = leakedRoleTurnRegex.find(cleaned)
+            if (turnLeak != null) {
+                cleaned = cleaned.substring(0, turnLeak.range.first)
+            }
+            return cleaned.trim()
         }
 
         fun cleanForSpeech(text: String): String {
