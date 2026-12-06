@@ -132,11 +132,15 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     suspend fun clickSnapshot(screen: CapturedScreen, snapshot: UiNodeSnapshot): Boolean {
-        if (!AppSecurityPolicy.isSafeToInteract(snapshot)) return false
+        if (!AppSecurityPolicy.isSafeToInteract(snapshot)) {
+            JarvisLog.w("APP_AUTO", "Blocked unsafe click on label=\"${snapshot.label}\" id=${snapshot.shortViewId}")
+            return false
+        }
 
         val directNode = screen.rawNodeAt(snapshot.index)
         if (directNode != null && snapshot.isClickable) {
             if (runCatching { directNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) {
+                JarvisLog.d("APP_AUTO", "ACTION_CLICK direct label=\"${snapshot.label}\" id=${snapshot.shortViewId}")
                 return true
             }
         }
@@ -147,6 +151,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             val ancestorSnap = screen.snapshots.getOrNull(ancestorIdx)
             if (ancestorNode != null && (ancestorSnap == null || AppSecurityPolicy.isSafeToInteract(ancestorSnap))) {
                 if (runCatching { ancestorNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) {
+                    JarvisLog.d("APP_AUTO", "ACTION_CLICK ancestor idx=$ancestorIdx label=\"${snapshot.label}\"")
                     return true
                 }
             }
@@ -154,8 +159,10 @@ class JarvisAccessibilityService : AccessibilityService() {
 
         // Gesture fallback for Compose / Flutter / WebView elements that ignore ACTION_CLICK
         if (snapshot.width > 0 && snapshot.height > 0 && snapshot.centerX > 0 && snapshot.centerY > 0) {
+            JarvisLog.d("APP_AUTO", "Gesture tap fallback at (${snapshot.centerX},${snapshot.centerY}) label=\"${snapshot.label}\"")
             return tapAtCoordinates(snapshot.centerX.toFloat(), snapshot.centerY.toFloat())
         }
+        JarvisLog.w("APP_AUTO", "Unable to click label=\"${snapshot.label}\" id=${snapshot.shortViewId}")
         return false
     }
 
@@ -179,12 +186,14 @@ class JarvisAccessibilityService : AccessibilityService() {
             node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         }.getOrDefault(false)
 
+        JarvisLog.d("APP_AUTO", "ACTION_SET_TEXT text=\"$text\" ok=$setOk id=${snapshot.shortViewId}")
         if (!setOk) return false
 
         if (submitIme && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching {
+            val imeOk = runCatching {
                 node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-            }
+            }.getOrDefault(false)
+            JarvisLog.d("APP_AUTO", "ACTION_IME_ENTER ok=$imeOk id=${snapshot.shortViewId}")
         }
         return true
     }

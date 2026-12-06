@@ -57,7 +57,9 @@ import com.turnedoff.app.ui.components.MicIcon
 import com.turnedoff.app.ui.components.SendArrowIcon
 import com.turnedoff.app.ui.components.TurnedOffLogoMark
 import com.turnedoff.app.ui.theme.TurnedOffColors
+import com.turnedoff.app.voice.AudioInputOwner
 import com.turnedoff.app.voice.AudioInputStatus
+import com.turnedoff.app.voice.JarvisLog
 import com.turnedoff.app.voice.JarvisMemoryMode
 import com.turnedoff.app.voice.JarvisMode
 
@@ -73,6 +75,7 @@ private val suggestedPrompts = listOf(
 @Composable
 fun AskScreen(
     state: MainUiState,
+    hasMicPermission: Boolean,
     onSendQuestion: (String) -> Unit,
     onOpenCitation: (Long) -> Unit,
     onQueueQuestion: (String) -> Unit,
@@ -143,8 +146,35 @@ fun AskScreen(
         // Live In-App JARVIS Robot Orb + Speaking/Dictation/Error Subtitle Bar
         val voice = state.jarvisVoiceState
         val audioSnap = state.audioInputSnapshot
+        val isConversationMicActive = audioSnap.owner == AudioInputOwner.CONVERSATION_MIC &&
+            audioSnap.status == AudioInputStatus.LISTENING
         val isAudioError = audioSnap.status == AudioInputStatus.ERROR && !audioSnap.errorMessage.isNullOrBlank()
-        val showVoiceRibbon = voice.mode == JarvisMode.COMMAND_LISTENING ||
+
+        LaunchedEffect(
+            hasMicPermission,
+            audioSnap.owner,
+            audioSnap.status,
+            audioSnap.errorMessage,
+            voice.mode,
+            voice.isBackgroundRunning,
+            state.isThinking,
+            state.isNeuralVoicePackInstalled,
+            state.isOfflineVoicePackInstalled,
+            state.isDownloadingVoicePack
+        ) {
+            JarvisLog.d(
+                "ASK_MIC_UI",
+                "state enabled=true clickable=true alpha=1.0 visible=true " +
+                    "hasMicPerm=$hasMicPermission convMicActive=$isConversationMicActive " +
+                    "audioOwner=${audioSnap.owner} audioStatus=${audioSnap.status} " +
+                    "voiceMode=${voice.mode} bgRunning=${voice.isBackgroundRunning} " +
+                    "isThinking=${state.isThinking} neuralReady=${state.isNeuralVoicePackInstalled} " +
+                    "voskReady=${state.isOfflineVoicePackInstalled} downloadingVoice=${state.isDownloadingVoicePack} " +
+                    "audioErr=${audioSnap.errorMessage}"
+            )
+        }
+
+        val showVoiceRibbon = isConversationMicActive ||
             voice.mode == JarvisMode.SPEAKING ||
             voice.mode == JarvisMode.THINKING ||
             isAudioError ||
@@ -169,13 +199,20 @@ fun AskScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                JarvisRobotOrbCompose(mode = voice.mode, size = 48.dp)
+                JarvisRobotOrbCompose(
+                    mode = if (isConversationMicActive) JarvisMode.COMMAND_LISTENING else voice.mode,
+                    size = 48.dp
+                )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = when {
                             isAudioError -> "MICROPHONE ERROR"
                             voice.mode == JarvisMode.SPEAKING -> "JARVIS SPEAKING"
-                            voice.mode == JarvisMode.COMMAND_LISTENING -> if (state.isOfflineVoicePackInstalled) "JARVIS LISTENING (100% OFFLINE)" else "JARVIS LISTENING"
+                            isConversationMicActive -> if (state.isNeuralVoicePackInstalled) {
+                                "JARVIS LISTENING (NEURAL OFFLINE)"
+                            } else {
+                                "JARVIS LISTENING (OFFLINE)"
+                            }
                             voice.mode == JarvisMode.THINKING -> "JARVIS THINKING"
                             else -> "JARVIS VOICE"
                         },
@@ -197,7 +234,7 @@ fun AskScreen(
                         maxLines = 4,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (voice.mode == JarvisMode.COMMAND_LISTENING) {
+                    if (isConversationMicActive) {
                         Spacer(Modifier.height(4.dp))
                         LinearProgressIndicator(
                             progress = { voice.micLevel.coerceIn(0.05f, 1f) },
@@ -210,7 +247,7 @@ fun AskScreen(
                         )
                     }
                 }
-                if (voice.mode == JarvisMode.COMMAND_LISTENING) {
+                if (isConversationMicActive) {
                     Button(
                         onClick = onFinishDictation,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -230,7 +267,7 @@ fun AskScreen(
                     border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Coral.copy(alpha = 0.7f))
                 ) {
                     Text(
-                        text = if (voice.mode == JarvisMode.IDLE) "Dismiss" else "Stop",
+                        text = if (isAudioError || (!isConversationMicActive && voice.mode == JarvisMode.IDLE)) "Dismiss" else "Stop",
                         style = MaterialTheme.typography.labelSmall,
                         color = TurnedOffColors.Coral
                     )
@@ -302,21 +339,31 @@ fun AskScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Always tappable 48dp mic button bound strictly to CONVERSATION_MIC ownership (never global popup mode)
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(
-                        if (voice.mode == JarvisMode.COMMAND_LISTENING) TurnedOffColors.EmeraldDim
+                        if (isConversationMicActive) TurnedOffColors.EmeraldDim
                         else TurnedOffColors.SurfaceElevated
                     )
                     .border(
                         1.dp,
-                        if (voice.mode == JarvisMode.COMMAND_LISTENING) TurnedOffColors.Emerald else TurnedOffColors.Cyan.copy(alpha = 0.45f),
+                        when {
+                            isConversationMicActive -> TurnedOffColors.Emerald
+                            isAudioError -> TurnedOffColors.Coral
+                            else -> TurnedOffColors.Cyan.copy(alpha = 0.55f)
+                        },
                         CircleShape
                     )
-                    .clickable {
-                        if (voice.mode == JarvisMode.COMMAND_LISTENING) {
+                    .clickable(enabled = true) {
+                        JarvisLog.d(
+                            "ASK_MIC_UI",
+                            "Ask mic tapped convMicActive=$isConversationMicActive hasMicPerm=$hasMicPermission " +
+                                "audioOwner=${audioSnap.owner} audioStatus=${audioSnap.status} isThinking=${state.isThinking}"
+                        )
+                        if (isConversationMicActive) {
                             onFinishDictation()
                         } else {
                             onVoiceButtonClick()
@@ -325,8 +372,12 @@ fun AskScreen(
                 contentAlignment = Alignment.Center
             ) {
                 MicIcon(
-                    tint = if (voice.mode == JarvisMode.COMMAND_LISTENING) TurnedOffColors.Emerald else TurnedOffColors.Cyan,
-                    modifier = Modifier.size(20.dp)
+                    tint = when {
+                        isConversationMicActive -> TurnedOffColors.Emerald
+                        isAudioError -> TurnedOffColors.Coral
+                        else -> TurnedOffColors.Cyan
+                    },
+                    modifier = Modifier.size(22.dp)
                 )
             }
 

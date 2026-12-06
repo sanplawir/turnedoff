@@ -98,4 +98,38 @@ class Bug2IntentRouterTest {
             assertNull("Q&A phrase must NOT route to device control: \"$q\"", JarvisDeviceCommandExecutor.parseCommand(q))
         }
     }
+
+    @Test
+    fun parsesCompoundPlayCommandsCustomMusicAppsAndLyricPrepositionsAccurately() {
+        // Exact phrases from user videos 1, 2, and 3!
+        assertEquals(
+            DeviceCommand.PlayMusic(song = "nothing", artist = "Bruno Major", appHint = "rvx music"),
+            JarvisDeviceCommandExecutor.parseCommand("Open RVX Music and play Bruno Major song nothing")
+        )
+        assertEquals(
+            DeviceCommand.PlayMusic(song = "nothing", artist = "Bruno Major", appHint = "rvx music"),
+            JarvisDeviceCommandExecutor.parseCommand("Play nothing by Bruno Major in RVX Music")
+        )
+        assertEquals(
+            DeviceCommand.PlayMusic(song = "nothing", artist = "Bruno Major", appHint = "youtube"),
+            JarvisDeviceCommandExecutor.parseCommand("Play nothing by Bruno Major on YouTube")
+        )
+        assertEquals(
+            DeviceCommand.PlayMusic(song = "Yellow", artist = "Coldplay", appHint = "spotify"),
+            JarvisDeviceCommandExecutor.parseCommand("Open Spotify and play Yellow by Coldplay")
+        )
+        assertEquals(
+            DeviceCommand.PlayMusic(song = "nothing", artist = "Bruno Major", appHint = null),
+            JarvisDeviceCommandExecutor.parseCommand("Play Bruno Major's song nothing")
+        )
+        // Song titles containing "in" / "on" must NOT be mistaken for an app name!
+        assertEquals(
+            DeviceCommand.PlayMusic(song = "Dancing in the Dark", artist = "Bruce Springsteen", appHint = null),
+            JarvisDeviceCommandExecutor.parseCommand("Play Dancing in the Dark by Bruce Springsteen")
+        )
+        assertEquals(
+            DeviceCommand.PlayMusic(song = "Walking on Sunshine", artist = null, appHint = null),
+            JarvisDeviceCommandExecutor.parseCommand("Play Walking on Sunshine")
+        )
+    }
 }

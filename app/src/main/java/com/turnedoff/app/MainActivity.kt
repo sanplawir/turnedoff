@@ -60,6 +60,7 @@ import com.turnedoff.app.data.QueueStatus
 import com.turnedoff.app.ui.MainViewModel
 import com.turnedoff.app.update.AppSelfUpdater
 import com.turnedoff.app.voice.JarvisAccessibilityService
+import com.turnedoff.app.voice.JarvisLog
 import com.turnedoff.app.voice.JarvisVoiceService
 import java.io.File
 import com.turnedoff.app.ui.components.ChipModelIcon
@@ -210,10 +211,18 @@ private fun TurnedOffRoot(vm: MainViewModel) {
     fun requestMicThen(onGranted: () -> Unit) {
         if (checkMic()) {
             hasMicPermission = true
+            JarvisLog.d("ASK_MIC_UI", "RECORD_AUDIO granted; invoking mic action immediately")
             onGranted()
         } else {
+            JarvisLog.d("ASK_MIC_UI", "RECORD_AUDIO missing; requesting runtime permission")
             pendingMicAction = onGranted
-            runCatching { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+            try {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            } catch (t: Throwable) {
+                JarvisLog.e("ASK_MIC_UI", "Failed to launch RECORD_AUDIO permission dialog", t)
+                pendingMicAction = null
+                vm.reportMicPermissionDenied()
+            }
         }
     }
 
@@ -364,6 +373,7 @@ private fun TurnedOffRoot(vm: MainViewModel) {
             when (selectedTab) {
                 0 -> AskScreen(
                     state = state,
+                    hasMicPermission = hasMicPermission,
                     onSendQuestion = { q -> vm.askQuestion(q, fromVoice = false) },
                     onOpenCitation = vm::openArticleById,
                     onQueueQuestion = vm::queueQuestionForNextSync,
@@ -390,7 +400,6 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                     },
                     onToggleAutoSpeak = vm::setJarvisAutoSpeak,
                     onToggleDeviceControl = vm::setJarvisDeviceControlEnabled,
-                    onTogglePreferNeuralVoice = vm::setJarvisPreferNeuralVoice,
                     onTalkInAppNow = {
                         requestMicThen { vm.startInAppVoice() }
                     },

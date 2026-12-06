@@ -270,6 +270,234 @@ object UiTreeNavigator {
             .maxByOrNull { it.width.toLong() * it.height.toLong() }
     }
 
+    private val PAUSE_CUE_REGEX = Regex(
+        "^(?:pause|pause\\s+(?:video|song|track|music|audio|playback|media))$",
+        RegexOption.IGNORE_CASE
+    )
+    private val PLAY_EXACT_CUE_REGEX = Regex(
+        "^(?:play|play\\s+(?:song|track|video|music|audio|all|now|top\\s+result|mix|this))$",
+        RegexOption.IGNORE_CASE
+    )
+    private val PLAY_EXCLUDED_REGEX = Regex(
+        "\\b(play\\s+store|playlist|autoplay|auto-play|display|replay|gameplay|player\\s+settings|play\\s+next|add\\s+to\\s+playlist|google\\s+play)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val BOTTOM_NAV_LABELS = setOf(
+        "home", "shorts", "explore", "library", "subscriptions", "you",
+        "samples", "search", "upgrade", "premium", "create", "profile"
+    )
+    private val AD_OR_CHROME_REGEX = Regex(
+        "\\b(sponsored|advertisement|visit\\s+advertiser|install\\s+now|clear\\s+query|voice\\s+search|navigate\\s+up|go\\s+back|filter\\s+options|more\\s+options|action\\s+menu)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Returns true if the active media player screen already exposes a Pause button (active playback).
+     */
+    fun isMediaAlreadyPlaying(nodes: List<UiNodeSnapshot>): Boolean {
+        return nodes.any { node ->
+            node.isEffectivelyClickable &&
+                !node.isEditable &&
+                (PAUSE_CUE_REGEX.matches(node.contentDescription.trim()) ||
+                    PAUSE_CUE_REGEX.matches(node.text.trim()))
+        }
+    }
+
+    /**
+     * Finds a dedicated Play button on a media result or player screen (e.g., "Play", "Play song",
+     * "Play video", "Play all", or viewId `play_button` / `fab_play`).
+     * Excludes "Play Store", "Playlist", "Autoplay", "Replay", and dangerous actions.
+     */
+    fun findMediaPlayButton(nodes: List<UiNodeSnapshot>): UiNodeSnapshot? {
+        val candidates = nodes.filter { node ->
+            node.isEffectivelyClickable &&
+                !node.isEditable &&
+                AppSecurityPolicy.isSafeToInteract(node)
+        }
+        if (candidates.isEmpty()) return null
+
+        return candidates.mapNotNull { node ->
+            val txt = node.text.trim()
+            val desc = node.contentDescription.trim()
+            val id = node.shortViewId.lowercase(Locale.US)
+            val combined = "$txt $desc $id".trim()
+            if (combined.isBlank() || PLAY_EXCLUDED_REGEX.containsMatchIn(combined)) {
+                return@mapNotNull null
+            }
+
+            var score = 0
+            if (PLAY_EXACT_CUE_REGEX.matches(desc) || PLAY_EXACT_CUE_REGEX.matches(txt)) {
+                score += 800
+            } else if (desc.lowercase(Locale.US).startsWith("play ") && desc.length <= 42) {
+                score += 560
+            } else if (txt.lowercase(Locale.US).startsWith("play ") && txt.length <= 28) {
+                score += 500
+            }
+            if (id.contains("play_button") || id.contains("btn_play") || id.contains("button_play") || id.contains("fab_play")) {
+                score += 650
+            } else if (id == "play" || id == "player_play_pause_button" || id == "play_pause_button") {
+                // Only click a generic play_pause button if we aren't already showing "Pause"
+                if (!PAUSE_CUE_REGEX.matches(desc) && !PAUSE_CUE_REGEX.matches(txt)) {
+                    score += 420
+                }
+            }
+            // Prefer primary content Play buttons over tiny corner chrome
+            if (score > 0 && node.boundsTop in 160..2100) score += 80
+            if (score >= 400) node to score else null
+        }.maxByOrNull { it.second }?.first
+    }
+
+    /**
+     * Finds the best clickable song/video result card on a media search results screen
+     * (YouTube, RVX Music, YouTube Music, Spotify, etc.).
+     *
+     * Strictly avoids re-tapping the top search box, bottom navigation tabs, or ads.
+     * Falls back to the first organic media result card below the search bar if speech recognition
+     * had a minor spelling slip (e.g. artist name misspelled while results are already displayed).
+     */
+    fun findBestMediaResultNode(
+        nodes: List<UiNodeSnapshot>,
+        song: String,
+        artist: String? = null,
+        rawSearchQuery: String? = null
+    ): UiNodeSnapshot? {
+        val cleanSong = song.trim().lowercase(Locale.US)
+        val cleanArtist = artist?.trim()?.lowercase(Locale.US).orEmpty()
+        val fullQuery = listOf(cleanSong, cleanArtist).filter { it.isNotBlank() }.joinToString(" ")
+        val rawLower = rawSearchQuery?.trim()?.lowercase(Locale.US).orEmpty()
+        val songTokens = tokenize(cleanSong)
+        val artistTokens = tokenize(cleanArtist)
+
+        val eligible = nodes.filter { node ->
+            !node.isEditable &&
+                node.isEffectivelyClickable &&
+                AppSecurityPolicy.isSafeToInteract(node) &&
+                !isSearchToolbarOrChromeNode(node, rawLower, fullQuery)
+        }
+        if (eligible.isEmpty()) return null
+
+        // Pass 1: Score by song + artist match
+        val scored = eligible.mapNotNull { node ->
+            val combinedText = "${node.text} ${node.contentDescription}".trim().lowercase(Locale.US)
+            if (combinedText.isBlank()) return@mapNotNull null
+
+            var score = 0
+            val matchesSongExact = cleanSong.isNotBlank() &&
+                (combinedText == cleanSong || Regex("\\b${Regex.escape(cleanSong)}\\b").containsMatchIn(combinedText))
+            val matchesSongTokens = songTokens.isNotEmpty() && songTokens.all { combinedText.contains(it) }
+            val matchesArtistExact = cleanArtist.isNotBlank() &&
+                Regex("\\b${Regex.escape(cleanArtist)}\\b").containsMatchIn(combinedText)
+            val matchedArtistTokens = artistTokens.count { combinedText.contains(it) }
+
+            if (matchesSongExact && matchesArtistExact) {
+                score += 1200
+            } else {
+                if (matchesSongExact) score += 620
+                else if (matchesSongTokens) score += 460
+                else if (songTokens.isNotEmpty()) {
+                    val m = songTokens.count { combinedText.contains(it) }
+                    if (m > 0) score += (m * 240) / songTokens.size
+                }
+
+                if (matchesArtistExact) score += 450
+                else if (matchedArtistTokens > 0 && artistTokens.isNotEmpty()) {
+                    score += (matchedArtistTokens * 220) / artistTokens.size
+                }
+            }
+
+            if (score > 0) {
+                // Boost cards in the main result viewport (below search bar & filter chips)
+                if (node.boundsTop >= 240) score += 120
+                if (node.boundsTop in 240..1200) score += 60
+                // Prefer media result items over short filter chips like "Songs" or "Videos"
+                if (combinedText.length >= 6) score += 40
+                node to score
+            } else {
+                null
+            }
+        }
+
+        scored.maxByOrNull { it.second }?.let { return it.first }
+
+        // Pass 2: Fallback to first substantial organic media card below the search bar & filter chips
+        return eligible
+            .filter { node ->
+                val lbl = node.label
+                lbl.length >= 6 &&
+                    node.boundsTop >= 260 &&
+                    node.boundsTop <= 1650 &&
+                    (node.height >= 72 || node.width >= 300)
+            }
+            .minByOrNull { it.boundsTop }
+    }
+
+    /**
+     * Finds the best clickable search-suggestion row when an app shows an autocomplete dropdown
+     * after entering text in a search box (e.g., YouTube / RVX Music / YouTube Music).
+     */
+    fun findSearchSuggestionToSubmit(
+        nodes: List<UiNodeSnapshot>,
+        query: String
+    ): UiNodeSnapshot? {
+        val cleanQuery = query.trim().lowercase(Locale.US)
+        if (cleanQuery.isBlank()) return null
+        val tokens = tokenize(cleanQuery)
+
+        val candidates = nodes.filter { node ->
+            !node.isEditable &&
+                node.isEffectivelyClickable &&
+                AppSecurityPolicy.isSafeToInteract(node) &&
+                node.boundsTop >= 180 &&
+                node.boundsTop <= 1300 &&
+                node.label.isNotBlank() &&
+                node.label.lowercase(Locale.US) !in BOTTOM_NAV_LABELS &&
+                !AD_OR_CHROME_REGEX.containsMatchIn("${node.text} ${node.contentDescription}")
+        }
+        if (candidates.isEmpty()) return null
+
+        return candidates.mapNotNull { node ->
+            val lbl = node.label.lowercase(Locale.US)
+            var score = 0
+            if (lbl == cleanQuery) score += 900
+            else if (lbl.contains(cleanQuery)) score += 650
+            else if (tokens.isNotEmpty()) {
+                val matched = tokens.count { lbl.contains(it) }
+                if (matched > 0) score += (matched * 400) / tokens.size
+            }
+            if (score > 0) {
+                // Strongly prefer the topmost suggestion right under the search bar
+                score += (1200 - node.boundsTop).coerceIn(0, 300) / 3
+                node to score
+            } else {
+                null
+            }
+        }.maxByOrNull { it.second }?.first
+    }
+
+    private fun isSearchToolbarOrChromeNode(
+        node: UiNodeSnapshot,
+        rawSearchQueryLower: String,
+        fullQueryLower: String
+    ): Boolean {
+        val txt = node.text.trim().lowercase(Locale.US)
+        val desc = node.contentDescription.trim().lowercase(Locale.US)
+        val id = node.shortViewId.lowercase(Locale.US)
+        val combined = "$txt $desc $id"
+
+        if (txt in BOTTOM_NAV_LABELS || desc in BOTTOM_NAV_LABELS) return true
+        if (AD_OR_CHROME_REGEX.containsMatchIn(combined)) return true
+        if (id.contains("search_box") || id.contains("search_bar") || id.contains("search_edit") || id.contains("search_src_text")) {
+            return true
+        }
+        // Top search bar echo (e.g., YouTube search header at top of screen showing the query text)
+        if (node.boundsTop in 0..220) {
+            if (txt == rawSearchQueryLower || txt == fullQueryLower || desc.contains("search")) {
+                return true
+            }
+        }
+        return false
+    }
+
     /**
      * Produces a compact, privacy-safe numbered menu of safe controls on the current screen
      * for optional on-device LLM disambiguation when deterministic matching is unsure.

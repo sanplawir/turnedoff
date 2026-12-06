@@ -92,24 +92,72 @@ class JarvisIntentDispatcher(
                         command = deviceCommand,
                         deviceControlPermitted = settings.jarvisDeviceControlEnabled
                     )
-                    // Last-resort Accessibility fallback ONLY if all PlayMusic media intents & deep links failed
-                    if (deviceCommand is DeviceCommand.PlayMusic &&
-                        !primaryResult.executed &&
-                        settings.jarvisDeviceControlEnabled &&
-                        JarvisAccessibilityService.getActiveInstance() != null
-                    ) {
-                        val query = if (!deviceCommand.artist.isNullOrBlank()) {
-                            "${deviceCommand.song} ${deviceCommand.artist}"
-                        } else deviceCommand.song
-                        JarvisLog.w("ACTION_CHOSEN", "PlayMusic media intents unresolved; trying last-resort Accessibility fallback for \"$query\"")
-                        appAutomationEngine.execute(
-                            appQuery = deviceCommand.appHint ?: "music",
-                            steps = listOf(AppStep.SearchAndOpen(query)),
-                            deviceControlPermitted = true,
-                            activeModelPath = settings.activeModelPath
-                        )
-                    } else {
-                        primaryResult
+                    when {
+                        // Post-launch Play/Search completion when launching YouTube, RVX Music, YouTube Music, or deep links
+                        deviceCommand is DeviceCommand.PlayMusic &&
+                            primaryResult.executed &&
+                            primaryResult.needsPostLaunchPlayAutomation &&
+                            !primaryResult.launchedPackage.isNullOrBlank() &&
+                            settings.jarvisDeviceControlEnabled -> {
+                            if (JarvisAccessibilityService.getActiveInstance() != null) {
+                                JarvisLog.d(
+                                    "ACTION_CHOSEN",
+                                    "Running post-launch Play automation in ${primaryResult.launchedPackage} (openedViaSearch=${primaryResult.openedViaSearchIntent})"
+                                )
+                                appAutomationEngine.completeMediaPlayback(
+                                    targetPackage = primaryResult.launchedPackage,
+                                    appLabel = primaryResult.launchedAppLabel ?: deviceCommand.appHint ?: "Music",
+                                    song = deviceCommand.song,
+                                    artist = deviceCommand.artist,
+                                    openedViaSearchIntent = primaryResult.openedViaSearchIntent
+                                )
+                            } else {
+                                val songLabel = if (!deviceCommand.artist.isNullOrBlank()) {
+                                    "\"${deviceCommand.song}\" by ${deviceCommand.artist}"
+                                } else "\"${deviceCommand.song}\""
+                                val appName = primaryResult.launchedAppLabel ?: deviceCommand.appHint ?: "the app"
+                                val guideMsg = "Opened $appName for $songLabel. Enable \"JARVIS App Controller\" in the JARVIS tab so JARVIS can automatically press Play."
+                                primaryResult.copy(displayMessage = guideMsg, spokenMessage = guideMsg)
+                            }
+                        }
+
+                        // Last-resort Accessibility fallback if ALL PlayMusic media intents & deep links failed
+                        deviceCommand is DeviceCommand.PlayMusic &&
+                            !primaryResult.executed &&
+                            settings.jarvisDeviceControlEnabled &&
+                            JarvisAccessibilityService.getActiveInstance() != null -> {
+                            val query = if (!deviceCommand.artist.isNullOrBlank()) {
+                                "${deviceCommand.song} ${deviceCommand.artist}"
+                            } else deviceCommand.song
+                            JarvisLog.w("ACTION_CHOSEN", "PlayMusic media intents unresolved; trying last-resort Accessibility fallback for \"$query\"")
+                            val resolved = deviceCommand.appHint?.let { deviceCommandExecutor.resolveInstalledApp(it) }
+                            if (resolved != null && deviceCommandExecutor.launchAppPackage(resolved.first)) {
+                                appAutomationEngine.completeMediaPlayback(
+                                    targetPackage = resolved.first,
+                                    appLabel = resolved.second,
+                                    song = deviceCommand.song,
+                                    artist = deviceCommand.artist,
+                                    openedViaSearchIntent = false
+                                )
+                            } else {
+                                appAutomationEngine.execute(
+                                    appQuery = deviceCommand.appHint ?: "music",
+                                    steps = listOf(AppStep.SearchAndOpen(query)),
+                                    deviceControlPermitted = true,
+                                    activeModelPath = settings.activeModelPath
+                                )
+                            }
+                        }
+
+                        // For "play music" / "resume music": also tap any visible on-screen Play button if Accessibility is enabled
+                        deviceCommand is DeviceCommand.MediaControl &&
+                            deviceCommand.action == MediaAction.PLAY &&
+                            settings.jarvisDeviceControlEnabled &&
+                            JarvisAccessibilityService.getActiveInstance() != null -> {
+                            appAutomationEngine.tapVisiblePlayButtonIfNeeded() ?: primaryResult
+                        }
+
+                        else -> primaryResult
                     }
                 }
             } catch (t: Throwable) {

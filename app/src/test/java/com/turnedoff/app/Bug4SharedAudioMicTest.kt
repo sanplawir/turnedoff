@@ -96,4 +96,43 @@ class Bug4SharedAudioMicTest {
         assertTrue(logs.any { it.contains("state=IDLE") && it.contains("CONVERSATION_MIC") })
         assertTrue(logs.any { it.contains("state=ERROR") && it.contains("Voice model not loaded") })
     }
+
+    @Test
+    fun supportsWarmOfflineHandoffBetweenBackgroundWakeAndConversationMicAndClearsErrors() {
+        ShadowLog.clear()
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+
+        val audioMgr = SharedAudioInputManager(app)
+        var bgPreempted = 0
+        var bgResumed = 0
+        audioMgr.registerBackgroundResumeHandler { bgResumed++ }
+
+        assertTrue(
+            audioMgr.acquire(
+                owner = AudioInputOwner.BACKGROUND_WAKE,
+                engineName = "Neural Zipformer2 Wake",
+                usesSharedOfflineEngine = true
+            ) { bgPreempted++ }.isSuccess
+        )
+
+        // Warm handoff to CONVERSATION_MIC must NOT tear down the shared offline engine, while still resuming background later
+        assertTrue(
+            audioMgr.acquire(
+                owner = AudioInputOwner.CONVERSATION_MIC,
+                engineName = "Neural Zipformer2",
+                usesSharedOfflineEngine = true
+            ) {}.isSuccess
+        )
+        assertEquals(0, bgPreempted)
+        assertEquals(AudioInputOwner.CONVERSATION_MIC, audioMgr.currentOwner())
+
+        audioMgr.release(AudioInputOwner.CONVERSATION_MIC, resumeBackground = true)
+        assertEquals(1, bgResumed)
+
+        audioMgr.reportError(AudioInputOwner.CONVERSATION_MIC, "No offline voice pack installed")
+        assertEquals(AudioInputStatus.ERROR, audioMgr.snapshot.value.status)
+        audioMgr.clearError()
+        assertEquals(AudioInputStatus.IDLE, audioMgr.snapshot.value.status)
+    }
 }

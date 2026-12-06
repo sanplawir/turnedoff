@@ -45,6 +45,7 @@ class SharedAudioInputManager(private val context: Context) {
 
     private val lock = Any()
     private var currentOwner: AudioInputOwner = AudioInputOwner.NONE
+    private var currentUsesSharedOfflineEngine: Boolean = false
     private var activePreemptCallback: (() -> Unit)? = null
     private var suspendedBackgroundResume: (() -> Unit)? = null
     private var backgroundResumeHandler: (() -> Unit)? = null
@@ -68,11 +69,15 @@ class SharedAudioInputManager(private val context: Context) {
 
     /**
      * Acquires exclusive microphone ownership for [owner].
-     * Synchronously stops any previous owner BEFORE returning success so two recorders never open the mic at once.
+     * When both the previous owner and new owner share the warm in-process offline ASR engine
+     * ([usesSharedOfflineEngine] == true), hands over ownership in 0ms WITHOUT tearing down AudioRecord!
+     * When switching to/from a separate recorder (e.g. raw Enrollment AudioRecord),
+     * synchronously preempts the previous owner so two recorders never open the mic at once.
      */
     fun acquire(
         owner: AudioInputOwner,
         engineName: String = "",
+        usesSharedOfflineEngine: Boolean = false,
         onPreempted: () -> Unit
     ): Result<Unit> {
         if (!hasRecordAudioPermission()) {
@@ -81,12 +86,14 @@ class SharedAudioInputManager(private val context: Context) {
             return Result.failure(SecurityException(msg))
         }
 
-        val prevOwner: AudioInputOwner
-        val prevPreempt: (() -> Unit)?
-
         synchronized(lock) {
-            prevOwner = currentOwner
-            prevPreempt = if (prevOwner != AudioInputOwner.NONE && prevOwner != owner) {
+            val prevOwner = currentOwner
+            val warmHandoff = prevOwner != AudioInputOwner.NONE &&
+                prevOwner != owner &&
+                currentUsesSharedOfflineEngine &&
+                usesSharedOfflineEngine
+
+            val prevPreempt = if (prevOwner != AudioInputOwner.NONE && prevOwner != owner && !warmHandoff) {
                 activePreemptCallback
             } else {
                 null
@@ -98,8 +105,9 @@ class SharedAudioInputManager(private val context: Context) {
                 suspendedBackgroundResume = backgroundResumeHandler
             }
 
-            // Synchronously stop the previous recorder while holding the lock so hardware AudioRecord is released first!
-            if (prevPreempt != null) {
+            if (warmHandoff) {
+                JarvisLog.d("MIC_START", "0ms warm offline-engine handoff from $prevOwner -> $owner (AudioRecord kept alive)")
+            } else if (prevPreempt != null) {
                 JarvisLog.d("MIC_START", "Preempting previous mic owner=$prevOwner for new owner=$owner")
                 try {
                     prevPreempt.invoke()
@@ -109,6 +117,7 @@ class SharedAudioInputManager(private val context: Context) {
             }
 
             currentOwner = owner
+            currentUsesSharedOfflineEngine = usesSharedOfflineEngine
             activePreemptCallback = onPreempted
             _snapshot.value = AudioInputSnapshot(
                 status = AudioInputStatus.LISTENING,
@@ -116,7 +125,7 @@ class SharedAudioInputManager(private val context: Context) {
                 engineName = engineName,
                 errorMessage = null
             )
-            JarvisLog.d("MIC_START", "state=LISTENING owner=$owner engine=\"$engineName\" prevOwner=$prevOwner")
+            JarvisLog.d("MIC_START", "state=LISTENING owner=$owner engine=\"$engineName\" prevOwner=$prevOwner warmHandoff=$warmHandoff")
         }
 
         return Result.success(Unit)
@@ -140,6 +149,7 @@ class SharedAudioInputManager(private val context: Context) {
             JarvisLog.e("MIC_START", "state=ERROR owner=$owner reason=\"$message\"")
             if (currentOwner == owner) {
                 currentOwner = AudioInputOwner.NONE
+                currentUsesSharedOfflineEngine = false
                 activePreemptCallback = null
                 if (owner == AudioInputOwner.CONVERSATION_MIC || owner == AudioInputOwner.VOICE_ENROLLMENT) {
                     resumeCallback = suspendedBackgroundResume
@@ -156,11 +166,25 @@ class SharedAudioInputManager(private val context: Context) {
         resumeCallback?.let { invokeResumeSafe(it) }
     }
 
+    fun clearError() {
+        synchronized(lock) {
+            if (_snapshot.value.status == AudioInputStatus.ERROR) {
+                _snapshot.value = AudioInputSnapshot(
+                    status = if (currentOwner != AudioInputOwner.NONE) AudioInputStatus.LISTENING else AudioInputStatus.IDLE,
+                    owner = currentOwner,
+                    engineName = _snapshot.value.engineName,
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
     fun release(owner: AudioInputOwner, resumeBackground: Boolean = true) {
         var resumeCallback: (() -> Unit)? = null
         synchronized(lock) {
             if (currentOwner != owner) return
             currentOwner = AudioInputOwner.NONE
+            currentUsesSharedOfflineEngine = false
             activePreemptCallback = null
             _snapshot.value = AudioInputSnapshot(
                 status = AudioInputStatus.IDLE,

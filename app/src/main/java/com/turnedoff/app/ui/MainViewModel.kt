@@ -24,6 +24,7 @@ import com.turnedoff.app.voice.AudioInputOwner
 import com.turnedoff.app.voice.AudioInputSnapshot
 import com.turnedoff.app.voice.JarvisDeviceCommandExecutor
 import com.turnedoff.app.voice.JarvisInAppVoiceController
+import com.turnedoff.app.voice.JarvisLog
 import com.turnedoff.app.voice.JarvisMode
 import com.turnedoff.app.voice.JarvisStateBus
 import com.turnedoff.app.voice.JarvisVoiceService
@@ -362,7 +363,26 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
 
     fun askQuestion(rawQuestion: String, fromVoice: Boolean = false) {
         val question = rawQuestion.trim()
-        if (question.isEmpty() || _uiState.value.isThinking) return
+        if (question.isEmpty()) return
+        if (_uiState.value.isThinking) {
+            val busyMsg = "JARVIS is still finishing the previous answer. Please try again in a moment."
+            JarvisLog.w("ASK_MIC_UI", "Ignored question while isThinking=true (fromVoice=$fromVoice): \"$question\"")
+            if (fromVoice) {
+                JarvisVoiceService.inAppMicOwnsEngine.set(false)
+                JarvisVoiceService.resumeAfterInApp(app)
+                app.audioInputManager.reportError(AudioInputOwner.CONVERSATION_MIC, busyMsg)
+                JarvisStateBus.update {
+                    it.copy(
+                        mode = if (it.isBackgroundRunning) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE,
+                        liveSubtitle = busyMsg,
+                        statusNote = busyMsg
+                    )
+                }
+            } else {
+                showBanner(busyMsg)
+            }
+            return
+        }
 
         viewModelScope.launch {
             _uiState.update { it.copy(isThinking = true) }
@@ -394,18 +414,22 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                         )
                     }
                 }
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                val reason = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                val errMsg = "I heard \"$question\" but couldn't finish because $reason."
+                JarvisLog.e("ACTION_RESULT", "MainViewModel.askQuestion threw exception: $errMsg", t)
                 if (fromVoice) {
                     JarvisVoiceService.inAppMicOwnsEngine.set(false)
                     JarvisVoiceService.resumeAfterInApp(app)
+                    app.audioInputManager.reportError(AudioInputOwner.CONVERSATION_MIC, errMsg)
                     JarvisStateBus.update {
                         it.copy(
                             mode = if (it.isBackgroundRunning) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE,
-                            liveSubtitle = "Sorry, I hit a temporary hiccup. Tap the mic to try again."
+                            liveSubtitle = errMsg
                         )
                     }
                 } else {
-                    showBanner("Sorry, I hit a temporary hiccup answering that. Try again.")
+                    showBanner(errMsg)
                 }
             } finally {
                 _uiState.update { it.copy(isThinking = false) }
@@ -414,7 +438,20 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
     }
 
     fun startInAppVoice() {
-        inAppVoice.startListening(isOffline = !_uiState.value.networkStatus.isOnline)
+        val current = _uiState.value
+        JarvisLog.d(
+            "ASK_MIC_UI",
+            "startInAppVoice called isThinking=${current.isThinking} downloadingVoice=${current.isDownloadingVoicePack} " +
+                "neuralReady=${current.isNeuralVoicePackInstalled} voskReady=${current.isOfflineVoicePackInstalled}"
+        )
+        if (current.isThinking) {
+            val busyMsg = "JARVIS is still answering the previous message. Wait a moment and tap the mic again."
+            app.audioInputManager.reportError(AudioInputOwner.CONVERSATION_MIC, busyMsg)
+            JarvisStateBus.update { it.copy(liveSubtitle = busyMsg, statusNote = busyMsg) }
+            showBanner(busyMsg)
+            return
+        }
+        inAppVoice.startListening(isVoicePackDownloading = current.isDownloadingVoicePack)
     }
 
     fun reportMicPermissionDenied() {
@@ -555,14 +592,6 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
         showBanner(
             if (enabled) "JARVIS Device Control enabled (requires saying \"Jarvis Assemble\" first)."
             else "JARVIS Device Control turned off."
-        )
-    }
-
-    fun setJarvisPreferNeuralVoice(enabled: Boolean) {
-        prefs.setJarvisPreferNeuralVoice(enabled)
-        showBanner(
-            if (enabled) "Google SpeechRecognizer mode ON (higher cloud latency)."
-            else "Instant Continuous Offline Voice ON (0ms mic lag, N-best accuracy)."
         )
     }
 

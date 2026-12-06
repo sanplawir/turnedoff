@@ -27,7 +27,6 @@ class AppPreferences(context: Context) {
         jarvisBackgroundEnabled = prefs.getBoolean(KEY_JARVIS_BG_ENABLED, false),
         jarvisAutoSpeak = prefs.getBoolean(KEY_JARVIS_AUTO_SPEAK, true),
         jarvisDeviceControlEnabled = prefs.getBoolean(KEY_JARVIS_DEVICE_CONTROL, false),
-        jarvisPreferNeuralVoice = prefs.getBoolean(KEY_JARVIS_PREFER_NEURAL_VOICE, false),
         voiceprintEnabled = prefs.getBoolean(KEY_VOICEPRINT_ENABLED, false),
         voiceprintSensitivity = prefs.getString(KEY_VOICEPRINT_SENSITIVITY, "BALANCED") ?: "BALANCED"
     )
@@ -102,11 +101,6 @@ class AppPreferences(context: Context) {
         _settings.value = loadSettings()
     }
 
-    fun setJarvisPreferNeuralVoice(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_JARVIS_PREFER_NEURAL_VOICE, enabled) }
-        _settings.value = loadSettings()
-    }
-
     fun setVoiceprintEnabled(enabled: Boolean) {
         prefs.edit { putBoolean(KEY_VOICEPRINT_ENABLED, enabled) }
         _settings.value = loadSettings()
@@ -133,7 +127,6 @@ class AppPreferences(context: Context) {
         private const val KEY_JARVIS_BG_ENABLED = "jarvis_bg_enabled"
         private const val KEY_JARVIS_AUTO_SPEAK = "jarvis_auto_speak"
         private const val KEY_JARVIS_DEVICE_CONTROL = "jarvis_device_control_enabled"
-        private const val KEY_JARVIS_PREFER_NEURAL_VOICE = "jarvis_prefer_neural_voice"
         private const val KEY_VOICEPRINT_ENABLED = "jarvis_voiceprint_enabled"
         private const val KEY_VOICEPRINT_SENSITIVITY = "jarvis_voiceprint_sensitivity"
     }

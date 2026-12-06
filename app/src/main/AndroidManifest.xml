@@ -17,17 +17,16 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
 
-    <!-- Android 11+ package visibility for SpeechRecognizer, TTS, music apps, dialer, and user-commanded launching -->
+    <!-- Android 11+ package visibility for TTS, music apps, dialer, and user-commanded launching -->
     <queries>
         <package android:name="com.spotify.music" />
         <package android:name="com.google.android.apps.youtube.music" />
+        <package android:name="app.rvx.android.apps.youtube.music" />
+        <package android:name="app.revanced.android.apps.youtube.music" />
         <package android:name="com.google.android.youtube" />
         <package android:name="com.apple.android.music" />
         <package android:name="com.amazon.mp3" />
         <package android:name="com.sec.android.app.music" />
-        <intent>
-            <action android:name="android.speech.RecognitionService" />
-        </intent>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>

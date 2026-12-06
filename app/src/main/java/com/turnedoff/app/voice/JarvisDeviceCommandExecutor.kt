@@ -48,7 +48,11 @@ enum class SystemPanel(val displayName: String) {
 data class DeviceCommandResult(
     val executed: Boolean,
     val displayMessage: String,
-    val spokenMessage: String
+    val spokenMessage: String,
+    val launchedPackage: String? = null,
+    val launchedAppLabel: String? = null,
+    val openedViaSearchIntent: Boolean = false,
+    val needsPostLaunchPlayAutomation: Boolean = false
 )
 
 /**
@@ -99,6 +103,19 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
         val fullQuery = if (artist.isNotEmpty()) "$song by $artist" else song
         val searchQuery = if (artist.isNotEmpty()) "$song $artist" else song
         val encoded = URLEncoder.encode(searchQuery, "UTF-8")
+        val hintLower = cmd.appHint?.trim()?.lowercase(Locale.US)
+
+        // Dynamically resolve any user-named app (e.g. "RVX Music", "YouTube", "VLC", "Musicolet", "Spotify")
+        val resolvedHintApp = if (!hintLower.isNullOrBlank() && hintLower != "music") {
+            resolveInstalledApp(hintLower)?.takeUnless { (pkg, label) ->
+                // Never let "youtube" accidentally resolve to YouTube Music / RVX Music
+                hintLower == "youtube" &&
+                    (pkg.contains("music", ignoreCase = true) || label.contains("music", ignoreCase = true))
+            }
+        } else {
+            null
+        }
+        val resolvedHintPkg = resolvedHintApp?.first
 
         fun mediaSearchIntent(targetPkg: String?): Intent =
             Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
@@ -112,34 +129,96 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
 
-        val orderedPackages = when (cmd.appHint?.lowercase(Locale.US)) {
-            "spotify" -> listOf(PKG_SPOTIFY)
-            "youtube music" -> listOf(PKG_YOUTUBE_MUSIC)
-            "apple music" -> listOf(PKG_APPLE_MUSIC)
-            "amazon music" -> listOf(PKG_AMAZON_MUSIC)
-            else -> listOf(PKG_SPOTIFY, PKG_YOUTUBE_MUSIC, PKG_APPLE_MUSIC, PKG_AMAZON_MUSIC, PKG_SAMSUNG_MUSIC)
-        }
-
         val candidates = mutableListOf<Pair<String, Intent>>()
 
-        // 1. Targeted MEDIA_PLAY_FROM_SEARCH for preferred/installed music apps
+        // 0. If user explicitly named an installed app (e.g., "in RVX Music" or "on YouTube"), target IT first!
+        if (!resolvedHintPkg.isNullOrBlank()) {
+            val isStandardYoutubeVideo = resolvedHintPkg == PKG_YOUTUBE ||
+                (hintLower == "youtube" && !resolvedHintPkg.contains("music", ignoreCase = true))
+
+            if (isStandardYoutubeVideo) {
+                val ytSearch = Intent(Intent.ACTION_SEARCH).apply {
+                    setPackage(resolvedHintPkg)
+                    putExtra(android.app.SearchManager.QUERY, searchQuery)
+                    putExtra("query", searchQuery)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                candidates += "YOUTUBE_SEARCH($resolvedHintPkg)" to ytSearch
+                candidates += "MEDIA_PLAY_FROM_SEARCH($resolvedHintPkg)" to mediaSearchIntent(resolvedHintPkg)
+            } else {
+                candidates += "MEDIA_PLAY_FROM_SEARCH($resolvedHintPkg)" to mediaSearchIntent(resolvedHintPkg)
+                if (resolvedHintPkg.contains("youtube.music", ignoreCase = true) ||
+                    resolvedHintPkg.contains("rvx", ignoreCase = true) ||
+                    resolvedHintPkg.contains("revanced", ignoreCase = true)
+                ) {
+                    val rvxDeepLink = Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://music.youtube.com/search?q=$encoded")
+                    ).apply {
+                        setPackage(resolvedHintPkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    candidates += "DEEP_LINK(yt_music_pkg:$resolvedHintPkg)" to rvxDeepLink
+                }
+                val directLaunch = context.packageManager.getLaunchIntentForPackage(resolvedHintPkg)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                }
+                if (directLaunch != null) {
+                    candidates += "DIRECT_LAUNCH($resolvedHintPkg)" to directLaunch
+                }
+            }
+        }
+
+        val orderedPackages = when (hintLower) {
+            "spotify" -> listOf(PKG_SPOTIFY)
+            "youtube music" -> listOf(PKG_YOUTUBE_MUSIC, PKG_RVX_MUSIC, PKG_REVANCED_MUSIC)
+            "rvx music", "revanced music" -> listOf(PKG_RVX_MUSIC, PKG_REVANCED_MUSIC, PKG_YOUTUBE_MUSIC)
+            "youtube" -> listOf(PKG_YOUTUBE)
+            "apple music" -> listOf(PKG_APPLE_MUSIC)
+            "amazon music" -> listOf(PKG_AMAZON_MUSIC)
+            null, "music" -> listOf(
+                PKG_SPOTIFY,
+                PKG_YOUTUBE_MUSIC,
+                PKG_RVX_MUSIC,
+                PKG_REVANCED_MUSIC,
+                PKG_APPLE_MUSIC,
+                PKG_AMAZON_MUSIC,
+                PKG_SAMSUNG_MUSIC
+            )
+            else -> emptyList()
+        }.filter { it != resolvedHintPkg }
+
+        // 1. Targeted MEDIA_PLAY_FROM_SEARCH (or ACTION_SEARCH for YouTube) for known music/media packages
         for (pkg in orderedPackages) {
+            if (pkg == PKG_YOUTUBE) {
+                val ytSearch = Intent(Intent.ACTION_SEARCH).apply {
+                    setPackage(pkg)
+                    putExtra(android.app.SearchManager.QUERY, searchQuery)
+                    putExtra("query", searchQuery)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                candidates += "YOUTUBE_SEARCH($pkg)" to ytSearch
+            }
             candidates += "MEDIA_PLAY_FROM_SEARCH($pkg)" to mediaSearchIntent(pkg)
         }
 
-        // 2. Untargeted MEDIA_PLAY_FROM_SEARCH (device default music player)
-        if (cmd.appHint == null || cmd.appHint == "music") {
+        // 2. Untargeted MEDIA_PLAY_FROM_SEARCH (device default music player; concrete package resolved before launch!)
+        if (hintLower == null || hintLower == "music") {
             candidates += "MEDIA_PLAY_FROM_SEARCH(default)" to mediaSearchIntent(null)
         }
 
-        // 3. Deep-link fallbacks: spotify:search:... and YouTube Music search URL
-        val preferYtMusic = cmd.appHint == "youtube music"
+        // 3. Deep-link fallbacks: spotify:search:..., YouTube Music search URL, YouTube web search
+        val preferYtMusic = hintLower == "youtube music" || hintLower == "rvx music" || hintLower == "revanced music"
+        val preferYtVideo = hintLower == "youtube"
         val spotifyDeepLink = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(searchQuery)}")).apply {
             setPackage(PKG_SPOTIFY)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val ytMusicAppLink = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/search?q=$encoded")).apply {
-            setPackage(PKG_YOUTUBE_MUSIC)
+            setPackage(resolvedHintPkg ?: PKG_YOUTUBE_MUSIC)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ytVideoWebLink = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val ytMusicWebLink = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/search?q=$encoded")).apply {
@@ -149,15 +228,21 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
-        if (preferYtMusic) {
-            candidates += "DEEP_LINK(yt_music_app:$fullQuery)" to ytMusicAppLink
-            candidates += "DEEP_LINK(yt_music_web:$fullQuery)" to ytMusicWebLink
-            candidates += "DEEP_LINK(spotify_uri:$fullQuery)" to spotifyDeepLink
-        } else {
-            candidates += "DEEP_LINK(spotify_uri:$fullQuery)" to spotifyDeepLink
-            candidates += "DEEP_LINK(yt_music_app:$fullQuery)" to ytMusicAppLink
-            candidates += "DEEP_LINK(yt_music_web:$fullQuery)" to ytMusicWebLink
-            candidates += "DEEP_LINK(spotify_web:$fullQuery)" to spotifyWebLink
+        when {
+            preferYtVideo -> {
+                candidates += "DEEP_LINK(yt_video_web:$fullQuery)" to ytVideoWebLink
+            }
+            preferYtMusic -> {
+                candidates += "DEEP_LINK(yt_music_app:$fullQuery)" to ytMusicAppLink
+                candidates += "DEEP_LINK(yt_music_web:$fullQuery)" to ytMusicWebLink
+                candidates += "DEEP_LINK(spotify_uri:$fullQuery)" to spotifyDeepLink
+            }
+            else -> {
+                candidates += "DEEP_LINK(spotify_uri:$fullQuery)" to spotifyDeepLink
+                candidates += "DEEP_LINK(yt_music_app:$fullQuery)" to ytMusicAppLink
+                candidates += "DEEP_LINK(yt_music_web:$fullQuery)" to ytMusicWebLink
+                candidates += "DEEP_LINK(spotify_web:$fullQuery)" to spotifyWebLink
+            }
         }
 
         return candidates
@@ -178,29 +263,114 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
         }
     }
 
+    private fun queryIntentActivitiesSafe(intent: Intent): List<android.content.pm.ResolveInfo> {
+        val pm = context.packageManager
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(intent, 0)
+            }
+        } catch (t: Throwable) {
+            JarvisLog.e("ACTION_CHOSEN", "queryIntentActivities threw for action=${intent.action}", t)
+            emptyList()
+        }
+    }
+
+    /**
+     * Prevents launching Android's "Android System" ResolverActivity chooser sheet!
+     * If an untargeted intent resolves to `android` / `ResolverActivity`, inspects concrete handlers
+     * and binds the intent directly to the best matching music/media package.
+     */
+    private fun bindConcreteTargetIfChooser(
+        intent: Intent,
+        resolved: android.content.pm.ResolveInfo,
+        appHint: String?
+    ): Pair<Intent, String?> {
+        val pkg = resolved.activityInfo?.packageName
+        val actName = resolved.activityInfo?.name.orEmpty()
+        val isChooser = pkg == "android" || actName.contains("ResolverActivity", ignoreCase = true)
+        if (!isChooser) return intent to pkg
+
+        val concreteHandlers = queryIntentActivitiesSafe(intent)
+            .mapNotNull { info ->
+                val p = info.activityInfo?.packageName ?: return@mapNotNull null
+                val n = info.activityInfo?.name.orEmpty()
+                if (p == "android" || n.contains("ResolverActivity", ignoreCase = true)) return@mapNotNull null
+                val label = runCatching { info.loadLabel(context.packageManager)?.toString() }.getOrNull().orEmpty().trim()
+                p to label
+            }
+            .distinctBy { it.first }
+
+        if (concreteHandlers.isEmpty()) return intent to pkg
+
+        val pickedPkg = when {
+            !appHint.isNullOrBlank() && !appHint.equals("music", ignoreCase = true) ->
+                findBestAppMatch(appHint, concreteHandlers)?.first
+            else -> null
+        } ?: concreteHandlers.firstOrNull { (p, _) -> p in PREFERRED_MUSIC_PACKAGES }?.first
+            ?: concreteHandlers.firstOrNull { (p, lbl) ->
+                p.contains("music", ignoreCase = true) || lbl.contains("music", ignoreCase = true)
+            }?.first
+            ?: concreteHandlers.first().first
+
+        val boundIntent = Intent(intent).setPackage(pickedPkg)
+        JarvisLog.d("ACTION_CHOSEN", "Bypassed Android System chooser -> bound directly to package=$pickedPkg")
+        return boundIntent to pickedPkg
+    }
+
+    private fun needsPostLaunchPlayAutomation(desc: String, resolvedPkg: String?): Boolean {
+        val pkg = resolvedPkg.orEmpty().lowercase(Locale.US)
+        if (desc.startsWith("DIRECT_LAUNCH") || desc.startsWith("DEEP_LINK") || desc.startsWith("YOUTUBE_SEARCH")) {
+            return true
+        }
+        // YouTube, RVX Music, ReVanced Music, and YouTube Music frequently open Home or Search Results without auto-playing!
+        return pkg == PKG_YOUTUBE ||
+            pkg.contains("rvx") ||
+            pkg.contains("revanced") ||
+            pkg.contains("youtube.music")
+    }
+
     private fun executePlayMusic(cmd: DeviceCommand.PlayMusic): DeviceCommandResult {
         val label = if (!cmd.artist.isNullOrBlank()) "\"${cmd.song}\" by ${cmd.artist}" else "\"${cmd.song}\""
         val candidates = buildPlayMusicIntents(cmd)
 
-        for ((desc, intent) in candidates) {
-            val resolved = resolveActivitySafe(intent)
-            val resolvedPkg = resolved?.activityInfo?.packageName
+        for ((desc, rawIntent) in candidates) {
+            val resolved = resolveActivitySafe(rawIntent)
+            val initialPkg = resolved?.activityInfo?.packageName
             JarvisLog.d(
                 "ACTION_CHOSEN",
-                "PlayMusic candidate=$desc action=${intent.action} data=${intent.data} resolved=${resolved != null} targetPkg=$resolvedPkg"
+                "PlayMusic candidate=$desc action=${rawIntent.action} data=${rawIntent.data} resolved=${resolved != null} targetPkg=$initialPkg"
             )
             if (resolved == null) continue
 
+            val (intent, resolvedPkg) = bindConcreteTargetIfChooser(rawIntent, resolved, cmd.appHint)
             try {
                 context.startActivity(intent)
                 val appLabel = resolvedPkg?.let { resolveAppLabel(it) } ?: resolvedPkg ?: "Music"
-                val msg = if (desc.startsWith("MEDIA_PLAY_FROM_SEARCH")) {
+                val openedViaSearch = desc.startsWith("MEDIA_PLAY_FROM_SEARCH") ||
+                    desc.startsWith("YOUTUBE_SEARCH") ||
+                    desc.startsWith("DEEP_LINK")
+                val needsPlayTap = needsPostLaunchPlayAutomation(desc, resolvedPkg)
+                val msg = if (desc.startsWith("MEDIA_PLAY_FROM_SEARCH") && !needsPlayTap) {
                     "Playing $label on $appLabel."
                 } else {
                     "Opening $label in $appLabel."
                 }
-                JarvisLog.d("ACTION_RESULT", "PlayMusic launched via $desc -> $resolvedPkg")
-                return DeviceCommandResult(executed = true, displayMessage = msg, spokenMessage = msg)
+                JarvisLog.d(
+                    "ACTION_RESULT",
+                    "PlayMusic launched via $desc -> pkg=$resolvedPkg ($appLabel) openedViaSearch=$openedViaSearch needsPlayTap=$needsPlayTap"
+                )
+                return DeviceCommandResult(
+                    executed = true,
+                    displayMessage = msg,
+                    spokenMessage = msg,
+                    launchedPackage = resolvedPkg,
+                    launchedAppLabel = appLabel,
+                    openedViaSearchIntent = openedViaSearch,
+                    needsPostLaunchPlayAutomation = needsPlayTap
+                )
             } catch (t: Throwable) {
                 JarvisLog.e("ACTION_RESULT", "PlayMusic candidate=$desc failed to startActivity", t)
             }
@@ -267,13 +437,15 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             if (label.isBlank()) null else (pkg to label)
         }.distinctBy { it.first }
 
-        findBestAppMatch(cleanQuery, candidates)?.let { return it }
-
         val knownPkg = KNOWN_APP_PACKAGES[cleanQuery.lowercase(Locale.US)]
-        if (knownPkg != null && pm.getLaunchIntentForPackage(knownPkg) != null) {
-            val niceName = resolveAppLabel(knownPkg) ?: cleanQuery.replaceFirstChar { it.uppercase(Locale.US) }
+        if (knownPkg != null && (pm.getLaunchIntentForPackage(knownPkg) != null || candidates.any { it.first == knownPkg })) {
+            val niceName = candidates.firstOrNull { it.first == knownPkg }?.second
+                ?: resolveAppLabel(knownPkg)
+                ?: cleanQuery.replaceFirstChar { it.uppercase(Locale.US) }
             return knownPkg to niceName
         }
+
+        findBestAppMatch(cleanQuery, candidates)?.let { return it }
         return null
     }
 
@@ -529,9 +701,22 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
     companion object {
         const val PKG_SPOTIFY = "com.spotify.music"
         const val PKG_YOUTUBE_MUSIC = "com.google.android.apps.youtube.music"
+        const val PKG_RVX_MUSIC = "app.rvx.android.apps.youtube.music"
+        const val PKG_REVANCED_MUSIC = "app.revanced.android.apps.youtube.music"
+        const val PKG_YOUTUBE = "com.google.android.youtube"
         const val PKG_APPLE_MUSIC = "com.apple.android.music"
         const val PKG_AMAZON_MUSIC = "com.amazon.mp3"
         const val PKG_SAMSUNG_MUSIC = "com.sec.android.app.music"
+
+        private val PREFERRED_MUSIC_PACKAGES = setOf(
+            PKG_SPOTIFY,
+            PKG_RVX_MUSIC,
+            PKG_REVANCED_MUSIC,
+            PKG_YOUTUBE_MUSIC,
+            PKG_APPLE_MUSIC,
+            PKG_AMAZON_MUSIC,
+            PKG_SAMSUNG_MUSIC
+        )
 
         private val KNOWN_APP_PACKAGES = mapOf(
             "youtube" to "com.google.android.youtube",
@@ -588,16 +773,41 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
         )
 
         private val youtubeSearchRegex1 = Regex(
-            "^(?:search|find|look\\s+up|play|watch|pull\\s+up|show\\s+me)\\s+(?:for\\s+)?(.+?)\\s+(?:on|in)\\s+(?:youtube|yt)\\b.*$",
+            "^(?:search|find|look\\s+up|watch|pull\\s+up|show\\s+me)\\s+(?:for\\s+)?(.+?)\\s+(?:on|in)\\s+(?:youtube|yt)\\b.*$",
             RegexOption.IGNORE_CASE
         )
         private val youtubeSearchRegex2 = Regex(
-            "^(?:youtube|yt)\\s+(?:search|play|find)\\s+(?:for\\s+)?(.+)$",
+            "^(?:youtube|yt)\\s+(?:search|find)\\s+(?:for\\s+)?(.+)$",
             RegexOption.IGNORE_CASE
         )
         private val youtubeSearchRegex3 = Regex(
-            "^(?:open|go\\s+to)\\s+(?:youtube|yt)\\s+(?:and\\s+)?(?:search|play|find|watch)\\s+(?:for\\s+)?(.+)$",
+            "^(?:open|go\\s+to)\\s+(?:youtube|yt)\\s+(?:and\\s+)?(?:search|find|watch)\\s+(?:for\\s+)?(.+)$",
             RegexOption.IGNORE_CASE
+        )
+        // Compound command: "open RVX Music and play Bruno Major song nothing" / "open Spotify and play Yellow by Coldplay"
+        private val openAppAndPlayRegex = Regex(
+            "^(?:open|launch|go\\s+to|in)\\s+(?:the\\s+)?([a-z0-9\\s]{2,32}?)(?:\\s+app)?(?:\\s*,?\\s*(?:and|then)\\s+|\\s+)(?:play|put\\s+on|listen\\s+to)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        )
+        private val genericPlayRegex = Regex(
+            "^(?:play|put\\s+on|listen\\s+to)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        )
+        // Phrases after "in/on" that are part of song/artist names, NOT app names
+        private val NON_APP_LOCATION_PHRASES = setOf(
+            "the dark", "dark", "the rain", "rain", "the sky", "sky", "the sun", "sun",
+            "the night", "night", "the morning", "morning", "a dream", "dream", "love",
+            "my head", "my mind", "the wind", "fire", "the fire", "heaven", "hell",
+            "the air", "the club", "the end", "time", "the water", "water", "sunshine",
+            "the moon", "earth", "the floor", "the wall", "the road", "repeat", "loop",
+            "shuffle", "the background", "background"
+        )
+        private val KNOWN_MEDIA_APP_CUES = setOf(
+            "spotify", "youtube", "yt", "youtube music", "yt music", "rvx music",
+            "revanced music", "rvx", "revanced", "apple music", "amazon music",
+            "samsung music", "music", "music app", "soundcloud", "tidal", "deezer",
+            "pandora", "vlc", "musicolet", "poweramp", "vimusic", "rimusic",
+            "innertune", "newpipe", "music party", "audiomack", "bandcamp", "anghami"
         )
         private val googleSearchRegex1 = Regex(
             "^(?:search|look\\s+up|find)\\s+(?:for\\s+)?(.+?)\\s+(?:on|in)\\s+(?:google|the\\s+web|internet|browser)\\b.*$",
@@ -605,14 +815,6 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
         )
         private val googleSearchRegex2 = Regex(
             "^(?:google|search\\s+google\\s+for|search\\s+the\\s+web\\s+for|web\\s+search\\s+for)\\s+(.+)$",
-            RegexOption.IGNORE_CASE
-        )
-        private val playSongByArtistRegex = Regex(
-            "^(?:play|put\\s+on|listen\\s+to)\\s+(?:the\\s+song\\s+|song\\s+|track\\s+)?(.+?)\\s+by\\s+(.+?)(?:\\s+(?:on|in)\\s+(?:the\\s+)?(spotify|youtube\\s+music|yt\\s+music|apple\\s+music|amazon\\s+music|music(?:\\s+app)?))?$",
-            RegexOption.IGNORE_CASE
-        )
-        private val playSongInMusicAppRegex = Regex(
-            "^(?:play|put\\s+on|listen\\s+to)\\s+(?:the\\s+song\\s+|song\\s+|track\\s+)?(.+?)\\s+(?:on|in)\\s+(?:the\\s+)?(spotify|youtube\\s+music|yt\\s+music|apple\\s+music|amazon\\s+music|music(?:\\s+app)?)$",
             RegexOption.IGNORE_CASE
         )
         private val spotifySearchRegex = Regex(
@@ -717,23 +919,21 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
                 return null
             }
 
-            // 1. Music playback ("play <song> by <artist> [in music/spotify/youtube music]") & dedicated search intents
-            playSongByArtistRegex.matchEntire(text)?.let { m ->
-                val song = m.groupValues[1].trim().trim('"', '\'')
-                val artist = m.groupValues[2].trim().trim('"', '\'')
-                val appHint = m.groupValues[3].trim().lowercase(Locale.US).ifBlank { null }
-                if (song.isNotBlank() && artist.isNotBlank()) {
-                    return DeviceCommand.PlayMusic(song = song, artist = artist, appHint = normalizeMusicAppHint(appHint))
-                }
+            // 1. Music & video playback:
+            //    - Compound: "open RVX Music and play Bruno Major song nothing"
+            //    - Direct:   "play nothing by Bruno Major in RVX Music", "play nothing by Bruno Major on YouTube"
+            openAppAndPlayRegex.matchEntire(text)?.let { m ->
+                val rawApp = m.groupValues[1].trim()
+                val playPayload = m.groupValues[2].trim()
+                parsePlayMusicPayload(playPayload, explicitAppHint = rawApp)?.let { return it }
             }
-            playSongInMusicAppRegex.matchEntire(text)?.let { m ->
-                val song = m.groupValues[1].trim().trim('"', '\'')
-                val appHint = m.groupValues[2].trim().lowercase(Locale.US)
-                if (song.isNotBlank()) {
-                    if (appHint == "spotify" && !lower.contains(" by ")) {
-                        return DeviceCommand.PlayMusic(song = song, artist = null, appHint = "spotify")
+            if (lower !in setOf("play music", "play the music")) {
+                genericPlayRegex.matchEntire(text)?.let { m ->
+                    val playPayload = m.groupValues[1].trim()
+                    val payloadLower = playPayload.lowercase(Locale.US)
+                    if (!payloadLower.startsWith("a game") && !payloadLower.contains("with me")) {
+                        parsePlayMusicPayload(playPayload, explicitAppHint = null)?.let { return it }
                     }
-                    return DeviceCommand.PlayMusic(song = song, artist = null, appHint = normalizeMusicAppHint(appHint))
                 }
             }
 
@@ -825,19 +1025,6 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             // 6. Cross-App UI Automation Commands (before generic "open <app>"!)
             parseCrossAppTask(text, lower)?.let { return it }
 
-            // 6b. Generic "play <song>" (when not "play music", not a video/game question, and concise)
-            Regex("^(?:play|put\\s+on)\\s+(?:the\\s+song\\s+|song\\s+)?(.+)$", RegexOption.IGNORE_CASE).matchEntire(text)?.let { m ->
-                val rawSong = m.groupValues[1].trim().trim('"', '\'')
-                val songLower = rawSong.lowercase(Locale.US)
-                if (rawSong.isNotBlank() &&
-                    !songLower.startsWith("a game") &&
-                    !songLower.contains("with me") &&
-                    rawSong.split(Regex("\\s+")).size <= 8
-                ) {
-                    return DeviceCommand.PlayMusic(song = rawSong, artist = null, appHint = null)
-                }
-            }
-
             // 7. Generic "open <app>" / "launch <app>" / "go to <app>"
             openAppRegex.matchEntire(text)?.let { m ->
                 val rawApp = m.groupValues[1].trim()
@@ -852,15 +1039,99 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             return null
         }
 
+        /**
+         * Parses any play payload into a structured [DeviceCommand.PlayMusic]:
+         * - "nothing by Bruno Major in RVX Music" -> song="nothing", artist="Bruno Major", appHint="rvx music"
+         * - "Bruno Major song nothing" -> song="nothing", artist="Bruno Major"
+         * - "Blinding Lights by The Weeknd" -> song="Blinding Lights", artist="The Weeknd"
+         * - "Dancing in the Dark by Bruce Springsteen" -> keeps "in the Dark" inside song!
+         */
+        private fun parsePlayMusicPayload(
+            rawPayload: String,
+            explicitAppHint: String?
+        ): DeviceCommand.PlayMusic? {
+            var body = rawPayload.trim()
+                .replace(Regex("^(?:the\\s+song\\s+|song\\s+|track\\s+|music\\s+|video\\s+)", RegexOption.IGNORE_CASE), "")
+                .trim()
+            if (body.isBlank()) return null
+
+            var appHint = normalizeMusicAppHint(explicitAppHint)
+
+            // 1. Extract trailing "in/on <app>" if no explicit app hint was given upfront
+            if (appHint == null) {
+                val trailingAppRegex = Regex(
+                    "^(.+?)\\s+(?:on|in|using|via)\\s+(?:the\\s+)?([a-z0-9][a-z0-9\\s._-]{1,28}?)(?:\\s+app)?$",
+                    RegexOption.IGNORE_CASE
+                )
+                trailingAppRegex.matchEntire(body)?.let { m ->
+                    val before = m.groupValues[1].trim()
+                    val candidateApp = m.groupValues[2].trim()
+                    val candLower = candidateApp.lowercase(Locale.US)
+                    val candWords = candLower.split(Regex("\\s+"))
+                    val isExplicitMediaApp = candLower in KNOWN_MEDIA_APP_CUES ||
+                        candLower.endsWith(" music") ||
+                        candLower.endsWith(" player") ||
+                        candLower.contains("youtube") ||
+                        candLower.contains("spotify") ||
+                        candLower.contains("rvx") ||
+                        candLower.contains("revanced") ||
+                        rawPayload.lowercase(Locale.US).endsWith(" app")
+                    // Also allow short app names after "by <artist> in/on <app>" as long as not a lyric location
+                    val hasByClauseBefore = Regex("\\s+by\\s+", RegexOption.IGNORE_CASE).containsMatchIn(before)
+                    val looksLikeAppAfterArtist = hasByClauseBefore &&
+                        candWords.size in 1..3 &&
+                        candLower !in NON_APP_LOCATION_PHRASES &&
+                        !candLower.startsWith("the ")
+                    if (before.isNotBlank() && (isExplicitMediaApp || looksLikeAppAfterArtist)) {
+                        body = before
+                        appHint = normalizeMusicAppHint(candidateApp)
+                    }
+                }
+            }
+
+            // 2. Parse "<song> by <artist>"
+            Regex("^(.+?)\\s+by\\s+(.+)$", RegexOption.IGNORE_CASE).matchEntire(body)?.let { m ->
+                val song = m.groupValues[1].trim().trim('"', '\'')
+                val artist = m.groupValues[2].trim().trim('"', '\'')
+                if (song.isNotBlank() && artist.isNotBlank()) {
+                    return DeviceCommand.PlayMusic(song = song, artist = artist, appHint = appHint)
+                }
+            }
+
+            // 3. Parse "<artist> song <song>" / "<artist>'s song <song>" (e.g. "Bruno Major song nothing")
+            Regex("^(.+?)(?:'s|’s)?\\s+(?:song|track|single)\\s+(?:called\\s+|titled\\s+|named\\s+)?(.+)$", RegexOption.IGNORE_CASE)
+                .matchEntire(body)?.let { m ->
+                    val artist = m.groupValues[1].trim().trim('"', '\'')
+                    val song = m.groupValues[2].trim().trim('"', '\'')
+                    if (song.isNotBlank() && artist.isNotBlank()) {
+                        return DeviceCommand.PlayMusic(song = song, artist = artist, appHint = appHint)
+                    }
+                }
+
+            // 4. Plain song/video title (guard against long conversational sentences when no app hint was given)
+            val cleanSong = body.trim().trim('"', '\'')
+            val wordCount = cleanSong.split(Regex("\\s+")).size
+            if (cleanSong.isBlank() || (appHint == null && wordCount > 8)) return null
+            return DeviceCommand.PlayMusic(song = cleanSong, artist = null, appHint = appHint)
+        }
+
         private fun normalizeMusicAppHint(rawHint: String?): String? {
             if (rawHint.isNullOrBlank()) return null
-            return when (rawHint.trim().lowercase(Locale.US)) {
+            val cleaned = rawHint.trim()
+                .lowercase(Locale.US)
+                .removeSuffix(" app")
+                .removeSuffix(" application")
+                .trim()
+            return when (cleaned) {
                 "spotify" -> "spotify"
                 "youtube music", "yt music" -> "youtube music"
+                "rvx music", "rvx" -> "rvx music"
+                "revanced music" -> "revanced music"
+                "youtube", "yt", "you tube", "u tube" -> "youtube"
                 "apple music" -> "apple music"
                 "amazon music" -> "amazon music"
                 "music", "music app" -> "music"
-                else -> rawHint.trim().lowercase(Locale.US)
+                else -> APP_ALIASES[cleaned] ?: cleaned
             }
         }
 

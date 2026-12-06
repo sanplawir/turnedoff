@@ -132,6 +132,195 @@ class AppAutomationEngine(
         )
     }
 
+    /**
+     * Completes media playback AFTER an app was launched for a PlayMusic command.
+     * Handles all real-world app landing states:
+     * 1. Already playing (Pause button visible) -> confirms playback.
+     * 2. Landed on Search Results (e.g., YouTube, Spotify deep link) -> taps matching song/video & Play.
+     * 3. Landed on Home screen (e.g., RVX Music / YouTube Music cold start ignoring MEDIA_PLAY_FROM_SEARCH)
+     *    -> taps Search icon, enters clean query, submits/taps suggestion, taps top result & Play!
+     */
+    suspend fun completeMediaPlayback(
+        targetPackage: String,
+        appLabel: String,
+        song: String,
+        artist: String?,
+        openedViaSearchIntent: Boolean
+    ): DeviceCommandResult {
+        val label = if (!artist.isNullOrBlank()) "\"$song\" by $artist" else "\"$song\""
+        val searchQuery = if (!artist.isNullOrBlank()) "$song $artist" else song
+        val service = JarvisAccessibilityService.getActiveInstance()
+        if (service == null || !JarvisAccessibilityService.isEnabled(context)) {
+            val msg = "Opened $appLabel for $label. Enable \"JARVIS App Controller\" in the JARVIS tab so JARVIS can automatically tap Play."
+            return DeviceCommandResult(executed = true, displayMessage = msg, spokenMessage = msg)
+        }
+        if (AppSecurityPolicy.isBlockedSensitivePackage(targetPackage)) {
+            val msg = "For your security, JARVIS won't automate inside $appLabel."
+            return DeviceCommandResult(executed = false, displayMessage = msg, spokenMessage = msg)
+        }
+
+        JarvisLog.d("APP_AUTO", "completeMediaPlayback pkg=$targetPackage label=$appLabel query=\"$searchQuery\" openedViaSearch=$openedViaSearchIntent")
+        var screen = waitForInteractiveAppScreen(service, targetPackage)
+        if (screen == null) {
+            val msg = "Opened $appLabel, but couldn't read its screen layout yet to press Play."
+            JarvisLog.w("APP_AUTO", msg)
+            return DeviceCommandResult(executed = true, displayMessage = msg, spokenMessage = msg)
+        }
+        uiMemoryStore.learnFromUiTree(screen.packageName, appLabel, screen.snapshots)
+
+        // 1. Check if playback already started automatically!
+        if (UiTreeNavigator.isMediaAlreadyPlaying(screen.snapshots)) {
+            val msg = "Playing $label in $appLabel."
+            JarvisLog.d("APP_AUTO", "Playback already active in $appLabel (Pause control visible)")
+            return DeviceCommandResult(executed = true, displayMessage = msg, spokenMessage = msg)
+        }
+
+        val profile = uiMemoryStore.getProfile(screen.packageName)
+
+        // 2. Determine whether the app actually landed on Search Results vs its Home tab
+        val landedOnSearchResults = openedViaSearchIntent && hasVisibleMediaSearchContext(screen.snapshots, song, artist, searchQuery)
+        JarvisLog.d("APP_AUTO", "completeMediaPlayback landedOnSearchResults=$landedOnSearchResults nodes=${screen.snapshots.size}")
+
+        if (!landedOnSearchResults) {
+            // App landed on Home (e.g., RVX Music cold start) or direct launch -> run in-app Search first!
+            val searched = performInAppSearch(service, screen, screen.packageName, searchQuery, profile)
+            if (searched != null) {
+                screen = searched
+                // Give media search results a moment to populate from network
+                delay(750L)
+                screen = service.captureActiveAppScreen(targetPackage) ?: screen
+            } else {
+                JarvisLog.w("APP_AUTO", "Couldn't find search bar in $appLabel; checking for direct Play button")
+                val playBtn = UiTreeNavigator.findMediaPlayButton(screen.snapshots)
+                if (playBtn != null && service.clickSnapshot(screen, playBtn)) {
+                    val msg = "Playing $label in $appLabel."
+                    return DeviceCommandResult(executed = true, displayMessage = msg, spokenMessage = msg)
+                }
+                val msg = "Opened $appLabel, but couldn't find its Search or Play button for $label."
+                return DeviceCommandResult(executed = false, displayMessage = msg, spokenMessage = msg)
+            }
+        }
+
+        // 3. On Search Results screen: pick best matching song/video result (or explicit Play button) and tap it!
+        val resultNode = UiTreeNavigator.findBestMediaResultNode(
+            nodes = screen.snapshots,
+            song = song,
+            artist = artist,
+            rawSearchQuery = searchQuery
+        )
+        if (resultNode != null) {
+            JarvisLog.d("APP_AUTO", "Tapping media result label=\"${resultNode.label}\" y=${resultNode.boundsTop} in $appLabel")
+            val tappedResult = service.clickSnapshot(screen, resultNode)
+            if (tappedResult) {
+                delay(1150L)
+                val afterScreen = service.captureActiveAppScreen(targetPackage)
+                if (afterScreen != null) {
+                    if (UiTreeNavigator.isMediaAlreadyPlaying(afterScreen.snapshots)) {
+                        val msg = "Playing $label in $appLabel."
+                        JarvisLog.d("APP_AUTO", "Confirmed active playback after tapping result in $appLabel")
+                        return DeviceCommandResult(executed = true, displayMessage = msg, spokenMessage = msg)
+                    }
+                    // If tapping the result opened a song/album detail view with a Play button, tap Play!
+                    val playBtn = UiTreeNavigator.findMediaPlayButton(afterScreen.snapshots)
+                    if (playBtn != null) {
+                        JarvisLog.d("APP_AUTO", "Found Play button after opening result (\"${playBtn.label}\"); tapping Play")
+                        service.clickSnapshot(afterScreen, playBtn)
+                    }
+                }
+                val msg = "Playing $label in $appLabel."
+                return DeviceCommandResult(executed = true, displayMessage = msg, spokenMessage = msg)
+            }
+        }
+
+        // 4. Fallback: tap any explicit Play button visible on screen
+        val directPlayBtn = UiTreeNavigator.findMediaPlayButton(screen.snapshots)
+        if (directPlayBtn != null && service.clickSnapshot(screen, directPlayBtn)) {
+            val msg = "Playing $label in $appLabel."
+            JarvisLog.d("APP_AUTO", "Tapped direct Play button \"${directPlayBtn.label}\" in $appLabel")
+            return DeviceCommandResult(executed = true, displayMessage = msg, spokenMessage = msg)
+        }
+
+        val msg = "Searched $appLabel for $label, but couldn't find a playable track or Play button to tap."
+        JarvisLog.w("APP_AUTO", msg)
+        return DeviceCommandResult(executed = false, displayMessage = msg, spokenMessage = msg)
+    }
+
+    /**
+     * For standalone "play" / "resume music" voice commands: if Accessibility is active and a safe
+     * on-screen Play button is visible (and media isn't already playing), taps it directly.
+     */
+    suspend fun tapVisiblePlayButtonIfNeeded(): DeviceCommandResult? {
+        val service = JarvisAccessibilityService.getActiveInstance() ?: return null
+        if (!JarvisAccessibilityService.isEnabled(context)) return null
+        val screen = service.captureActiveAppScreen(null) ?: return null
+        if (AppSecurityPolicy.isBlockedSensitivePackage(screen.packageName)) return null
+        if (UiTreeNavigator.isMediaAlreadyPlaying(screen.snapshots)) return null
+        val playBtn = UiTreeNavigator.findMediaPlayButton(screen.snapshots) ?: return null
+        val clicked = service.clickSnapshot(screen, playBtn)
+        return if (clicked) {
+            val appName = deviceExecutor.resolveAppLabel(screen.packageName) ?: "current app"
+            val msg = "Pressed Play in $appName."
+            JarvisLog.d("APP_AUTO", msg)
+            DeviceCommandResult(executed = true, displayMessage = msg, spokenMessage = msg)
+        } else null
+    }
+
+    private fun hasVisibleMediaSearchContext(
+        nodes: List<UiNodeSnapshot>,
+        song: String,
+        artist: String?,
+        searchQuery: String
+    ): Boolean {
+        val songLower = song.trim().lowercase()
+        val artistLower = artist?.trim()?.lowercase().orEmpty()
+        val queryLower = searchQuery.trim().lowercase()
+
+        // Check if a top search bar displays our query (e.g., YouTube search results header)
+        val hasQueryInHeader = nodes.any { node ->
+            node.boundsTop in 0..260 &&
+                (node.text.lowercase().contains(songLower) ||
+                    (artistLower.isNotBlank() && node.text.lowercase().contains(artistLower)) ||
+                    node.text.lowercase().contains(queryLower))
+        }
+        if (hasQueryInHeader) return true
+
+        // Or check if a matching song/artist card is already visible in the content area
+        val hasMatchingCard = nodes.any { node ->
+            !node.isEditable &&
+                node.isEffectivelyClickable &&
+                node.boundsTop >= 220 &&
+                (node.text.lowercase().contains(songLower) || node.contentDescription.lowercase().contains(songLower)) &&
+                (artistLower.isBlank() ||
+                    node.text.lowercase().contains(artistLower) ||
+                    node.contentDescription.lowercase().contains(artistLower))
+        }
+        return hasMatchingCard
+    }
+
+    private suspend fun waitForInteractiveAppScreen(
+        service: JarvisAccessibilityService,
+        expectedPackage: String
+    ): JarvisAccessibilityService.CapturedScreen? {
+        var bestSeen: JarvisAccessibilityService.CapturedScreen? = null
+        // Wait up to ~5.5s for cold-starting apps (like RVX Music / YouTube) to clear splash screen
+        repeat(22) { attempt ->
+            val screen = service.captureActiveAppScreen(expectedPackage)
+            if (screen != null && screen.packageName.equals(expectedPackage, ignoreCase = true)) {
+                if (bestSeen == null || screen.snapshots.size > bestSeen!!.snapshots.size) {
+                    bestSeen = screen
+                }
+                val meaningfulNodes = screen.snapshots.count {
+                    it.isEffectivelyClickable || it.isEditable || it.label.isNotBlank()
+                }
+                if (meaningfulNodes >= 4 && attempt >= 2) {
+                    return screen
+                }
+            }
+            delay(250L)
+        }
+        return bestSeen ?: service.captureActiveAppScreen(expectedPackage)
+    }
+
     private data class StepOutcome(val success: Boolean, val message: String)
 
     private suspend fun executeSingleStep(
@@ -312,8 +501,24 @@ class AppAutomationEngine(
             return null
         }
 
-        delay(850L)
-        return service.captureActiveAppScreen(appPackage) ?: screen
+        delay(700L)
+        var afterSubmit = service.captureActiveAppScreen(appPackage) ?: screen
+
+        // Many apps (YouTube, RVX Music, YouTube Music) show autocomplete suggestions after ACTION_SET_TEXT
+        // instead of immediately running search on ACTION_IME_ENTER. If the search box is still open/focused
+        // and a matching suggestion row is visible right below it, tap that suggestion to execute search!
+        val stillShowingFocusedSearchBox = afterSubmit.snapshots.any { it.isEditable && it.isFocused }
+        if (stillShowingFocusedSearchBox) {
+            val suggestion = UiTreeNavigator.findSearchSuggestionToSubmit(afterSubmit.snapshots, query)
+            if (suggestion != null) {
+                JarvisLog.d("APP_AUTO", "Tapping search suggestion \"${suggestion.label}\" to submit search in $appPackage")
+                service.clickSnapshot(afterSubmit, suggestion)
+                delay(950L)
+                afterSubmit = service.captureActiveAppScreen(appPackage) ?: afterSubmit
+            }
+        }
+
+        return afterSubmit
     }
 
     private suspend fun findTargetAcrossScrolls(

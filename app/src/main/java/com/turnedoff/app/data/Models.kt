@@ -87,7 +87,6 @@ data class AppSettings(
     val jarvisBackgroundEnabled: Boolean = false,
     val jarvisAutoSpeak: Boolean = true,
     val jarvisDeviceControlEnabled: Boolean = false,
-    val jarvisPreferNeuralVoice: Boolean = false,
     val voiceprintEnabled: Boolean = false,
     val voiceprintSensitivity: String = "BALANCED"
 )

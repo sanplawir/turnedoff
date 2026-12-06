@@ -1,8 +1,8 @@
 {
-  "versionCode": 13,
-  "versionName": "1.9.0",
-  "releaseNotes": "v1.9.0 — 4-Bug Reliability Pass + Offline Neural Owner Voiceprint: (1) Fixed popup vanishing without answering by guarding overlay dismiss until a final answer/error is shown, wrapping LLM inference & dispatch in timeouts + explicit error handling, and logging every pipeline stage (JarvisPipeline); (2) Replaced LLM-driven commands with a 100% deterministic rule-based intent router (open app, play music, flashlight, alarm/timer, call, search, settings, cross-app tasks); (3) Fixed \"play <song> by <artist>\" with proper MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH (EXTRA_MEDIA_FOCUS, QUERY, TITLE, ARTIST), deep-link fallbacks (spotify:search: / music.youtube.com), and Android 11+ <queries>; (4) Created SharedAudioInputManager single-owner mic arbiter so Conversation tab mic stops/resumes background \"Jarvis Assemble\" cleanly with permission & error UI; (5) Added offline Sherpa-ONNX WeSpeaker ResNet34-LM Owner Voiceprint (8-phrase enrollment, Android Keystore AES-256-GCM encrypted profile, >=1.5s wake+command verification, Strict/Balanced/Relaxed sensitivity, and Verification Debug panel).",
-  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.9.0/turnedoff-arm64.apk",
+  "versionCode": 14,
+  "versionName": "1.9.1",
+  "releaseNotes": "v1.9.1 — Pure Offline Speech + Ask Mic Fix + Smart Media Auto-Play: (1) Removed Google SpeechRecognizer completely so JARVIS runs strictly on our on-device Neural Zipformer2 + Vosk offline transcribers; (2) Fixed the Ask tab mic button to stay always tappable (48dp), bound strictly to CONVERSATION_MIC ownership with full state/tap logging (ASK_MIC_UI) and off-main-thread SharedAudioInputManager handoff; (3) Fixed compound music commands (\"Open RVX Music and play Bruno Major song nothing\") and arbitrary app targeting (\"in RVX Music\", \"on YouTube\") with clean search queries and zero \"Android System\" chooser popups; (4) Added post-launch Accessibility Play-button & search-result completion for RVX Music, YouTube, YouTube Music, and Spotify, plus guarded against stale empty transcript callbacks overwriting the popup.",
+  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.9.1/turnedoff-arm64.apk",
   "siteUrl": "https://sanplawir.github.io/turnedoff/",
-  "sha256": "92677a90573bc8bb5cd8aa604b15d6600f51aa7f278cf50d1bac84df951a2701"
+  "sha256": "38403cfea6aeb17a171bfc010c5286db14fd39d0307485f692aebd83e9ebd3e1"
 }
