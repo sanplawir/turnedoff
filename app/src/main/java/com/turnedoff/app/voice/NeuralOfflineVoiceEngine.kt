@@ -37,6 +37,16 @@ class NeuralOfflineVoiceEngine(
     private val sessionGeneration = AtomicLong(0L)
     private val currentMode = AtomicReference(VoskOfflineVoiceEngine.ListenMode.WAKE_PHRASE)
     private val activeListener = AtomicReference<VoskOfflineVoiceEngine.Listener?>(null)
+    private val speakerGateRef = AtomicReference<((FloatArray, String) -> Boolean)?>(null)
+    private val unverifiedDropCallbackRef = AtomicReference<(() -> Unit)?>(null)
+
+    fun setSpeakerVerificationGate(
+        gate: ((samples16k: FloatArray, stage: String) -> Boolean)?,
+        onUnverifiedDropped: (() -> Unit)? = null
+    ) {
+        speakerGateRef.set(gate)
+        unverifiedDropCallbackRef.set(onUnverifiedDropped)
+    }
 
     @Volatile
     private var recognizer: OnlineRecognizer? = null
@@ -190,6 +200,27 @@ class NeuralOfflineVoiceEngine(
 
             val shortBuf = ShortArray(1024) // 64ms per chunk @ 16 kHz
             val floatBuf = FloatArray(1024)
+            // Rolling 3.0s wake PCM ring buffer + up to 6.0s command PCM buffer for >=1.5s neural speaker verification
+            val wakeRing = FloatArray(WAKE_RING_SAMPLES)
+            var wakeRingWritePos = 0
+            var wakeRingFilled = 0
+            var lastWakeSnapshot = FloatArray(0)
+            val commandPcm = FloatArray(MAX_COMMAND_VERIFY_SAMPLES)
+            var commandPcmLen = 0
+
+            fun snapshotWakeRing(): FloatArray {
+                val count = wakeRingFilled.coerceAtMost(WAKE_RING_SAMPLES)
+                if (count <= 0) return FloatArray(0)
+                val out = FloatArray(count)
+                val start = (wakeRingWritePos - count + WAKE_RING_SAMPLES) % WAKE_RING_SAMPLES
+                val firstPart = (WAKE_RING_SAMPLES - start).coerceAtMost(count)
+                System.arraycopy(wakeRing, start, out, 0, firstPart)
+                if (firstPart < count) {
+                    System.arraycopy(wakeRing, 0, out, firstPart, count - firstPart)
+                }
+                return out
+            }
+
             var lastMode = currentMode.get()
             var lastGeneration = sessionGeneration.get()
             var dictationStartMs = System.currentTimeMillis()
@@ -216,6 +247,7 @@ class NeuralOfflineVoiceEngine(
                     hasHeardSpeechInDictation = false
                     lastSpeechDetectedMs = 0L
                     dictationStartMs = System.currentTimeMillis()
+                    commandPcmLen = 0
                     forceSubmitFlag.set(false)
                     lastMode = modeNow
                     lastGeneration = genNow
@@ -235,7 +267,15 @@ class NeuralOfflineVoiceEngine(
                 for (i in 0 until read) {
                     val s = shortBuf[i].toDouble()
                     sumSq += s * s
-                    floatBuf[i] = (shortBuf[i] / 32768.0f)
+                    val f = (shortBuf[i] / 32768.0f)
+                    floatBuf[i] = f
+                    if (modeNow == VoskOfflineVoiceEngine.ListenMode.WAKE_PHRASE) {
+                        wakeRing[wakeRingWritePos] = f
+                        wakeRingWritePos = (wakeRingWritePos + 1) % WAKE_RING_SAMPLES
+                        if (wakeRingFilled < WAKE_RING_SAMPLES) wakeRingFilled++
+                    } else if (commandPcmLen < MAX_COMMAND_VERIFY_SAMPLES) {
+                        commandPcm[commandPcmLen++] = f
+                    }
                 }
                 val rms = sqrt(sumSq / read)
                 if (now - lastLevelEmitMs >= 80L) {
@@ -258,7 +298,19 @@ class NeuralOfflineVoiceEngine(
                         val match = WakePhraseMatcher.match(rawText)
                         if (match.matched) {
                             lastWakeTriggerMs = now
+                            lastWakeSnapshot = snapshotWakeRing()
                             activeRecognizer.reset(stream)
+
+                            val gate = speakerGateRef.get()
+                            if (gate != null && lastWakeSnapshot.size >= SpeakerVerificationEngine.MIN_VERIFICATION_SAMPLES) {
+                                val verified = gate(lastWakeSnapshot, "WAKE")
+                                if (!verified) {
+                                    // Silently drop non-owner wake attempts without summoning popup!
+                                    JarvisLog.d("SPEAKER_VERIFY", "Wake phrase rejected for non-owner speaker; silently ignoring")
+                                    continue
+                                }
+                            }
+
                             isPaused.set(true)
                             activeListener.get()?.onWakePhraseDetected(match.trailingCommand)
                             continue
@@ -311,11 +363,22 @@ class NeuralOfflineVoiceEngine(
                             tail.ifBlank { lastPartialText }
                         )
                         val normalizedFull = SpokenTextNormalizer.normalize(fullRaw).ifBlank { fullRaw }
+                        val capturedCmd = commandPcm.copyOf(commandPcmLen)
+                        val verifySamples = combineWakeAndCommandAudio(lastWakeSnapshot, capturedCmd)
                         activeRecognizer.reset(stream)
                         committedDictation.setLength(0)
                         lastPartialText = ""
                         hasHeardSpeechInDictation = false
+                        commandPcmLen = 0
                         isPaused.set(true)
+
+                        val gate = speakerGateRef.get()
+                        if (gate != null && !gate(verifySamples, "COMMAND")) {
+                            JarvisLog.d("SPEAKER_VERIFY", "Command utterance rejected for non-owner speaker; dropping silently (samples=${verifySamples.size})")
+                            unverifiedDropCallbackRef.get()?.invoke()
+                            continue
+                        }
+
                         activeListener.get()?.onDictationFinal(normalizedFull)
                     } else if (timedOutNoSpeech) {
                         activeRecognizer.reset(stream)
@@ -370,9 +433,26 @@ class NeuralOfflineVoiceEngine(
 
     companion object {
         private const val SAMPLE_RATE = 16000
+        private const val WAKE_RING_SAMPLES = 48_000 // 3.0s @ 16 kHz
+        private const val MAX_COMMAND_VERIFY_SAMPLES = 96_000 // 6.0s @ 16 kHz
         private const val SPEECH_RMS_THRESHOLD = 320.0
         private const val DICTATION_SILENCE_MS = 1400L
         private const val MAX_DICTATION_MS = 18000L
         private const val NO_SPEECH_TIMEOUT_MS = 9500L
+
+        /**
+         * Ensures speaker verification always has >= 1.5s of audio by combining
+         * buffered wake-phrase audio + command audio when the command itself is shorter than 1.5s.
+         */
+        fun combineWakeAndCommandAudio(wakeAudio: FloatArray, commandAudio: FloatArray): FloatArray {
+            if (commandAudio.size >= SpeakerVerificationEngine.MIN_VERIFICATION_SAMPLES) {
+                return commandAudio
+            }
+            if (wakeAudio.isEmpty()) return commandAudio
+            val combined = FloatArray(wakeAudio.size + commandAudio.size)
+            System.arraycopy(wakeAudio, 0, combined, 0, wakeAudio.size)
+            System.arraycopy(commandAudio, 0, combined, wakeAudio.size, commandAudio.size)
+            return combined
+        }
     }
 }

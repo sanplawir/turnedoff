@@ -51,6 +51,7 @@ class JarvisIntentDispatcher(
     ): JarvisDispatchOutcome {
         val cleanedInput = SpokenTextNormalizer.normalize(rawInput).ifBlank { rawInput.trim() }
         val settings = preferences.settings.value
+        JarvisLog.d("TRANSCRIPT", "Dispatcher received raw=\"$rawInput\" normalized=\"$cleanedInput\" allowDevice=$allowDeviceControlRouting")
 
         val priorHistory = withContext(Dispatchers.IO) {
             database.getChatMessages(limit = 20).takeLast(6)
@@ -67,34 +68,58 @@ class JarvisIntentDispatcher(
         }
         onUserMessagePersisted?.invoke()
 
-        // 1. Classify whether this input is an instruction/command or a conversational question
-        var deviceCommand = if (allowDeviceControlRouting) {
+        // 1. Deterministic rule-based intent router ONLY — never let the LLM invent/decide device actions!
+        val deviceCommand = if (allowDeviceControlRouting) {
             JarvisDeviceCommandExecutor.parseCommand(cleanedInput)
         } else null
 
-        if (deviceCommand == null && allowDeviceControlRouting && settings.jarvisDeviceControlEnabled) {
-            deviceCommand = withContext(Dispatchers.IO) {
-                llmEngine.classifyDeviceCommand(cleanedInput, settings.activeModelPath)
-            }
-        }
-
         // 2. Device Control Mode: automatically switch JARVIS memory to Device Control
         if (deviceCommand != null) {
+            JarvisLog.d("INTENT_CLASSIFIED", "mode=DEVICE_CONTROL command=$deviceCommand")
             JarvisStateBus.update { it.copy(activeMemoryMode = JarvisMemoryMode.DEVICE_CONTROL) }
 
-            val cmdResult = if (deviceCommand is DeviceCommand.AppTask) {
-                appAutomationEngine.execute(
-                    appQuery = deviceCommand.appQuery,
-                    steps = deviceCommand.steps,
-                    deviceControlPermitted = settings.jarvisDeviceControlEnabled,
-                    activeModelPath = settings.activeModelPath
-                )
-            } else {
-                deviceCommandExecutor.execute(
-                    command = deviceCommand,
-                    deviceControlPermitted = settings.jarvisDeviceControlEnabled
-                )
+            val cmdResult = try {
+                JarvisLog.d("ACTION_CHOSEN", "Executing device command: $deviceCommand (permitted=${settings.jarvisDeviceControlEnabled})")
+                if (deviceCommand is DeviceCommand.AppTask) {
+                    appAutomationEngine.execute(
+                        appQuery = deviceCommand.appQuery,
+                        steps = deviceCommand.steps,
+                        deviceControlPermitted = settings.jarvisDeviceControlEnabled,
+                        activeModelPath = settings.activeModelPath
+                    )
+                } else {
+                    val primaryResult = deviceCommandExecutor.execute(
+                        command = deviceCommand,
+                        deviceControlPermitted = settings.jarvisDeviceControlEnabled
+                    )
+                    // Last-resort Accessibility fallback ONLY if all PlayMusic media intents & deep links failed
+                    if (deviceCommand is DeviceCommand.PlayMusic &&
+                        !primaryResult.executed &&
+                        settings.jarvisDeviceControlEnabled &&
+                        JarvisAccessibilityService.getActiveInstance() != null
+                    ) {
+                        val query = if (!deviceCommand.artist.isNullOrBlank()) {
+                            "${deviceCommand.song} ${deviceCommand.artist}"
+                        } else deviceCommand.song
+                        JarvisLog.w("ACTION_CHOSEN", "PlayMusic media intents unresolved; trying last-resort Accessibility fallback for \"$query\"")
+                        appAutomationEngine.execute(
+                            appQuery = deviceCommand.appHint ?: "music",
+                            steps = listOf(AppStep.SearchAndOpen(query)),
+                            deviceControlPermitted = true,
+                            activeModelPath = settings.activeModelPath
+                        )
+                    } else {
+                        primaryResult
+                    }
+                }
+            } catch (t: Throwable) {
+                val reason = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                val errMsg = "I heard \"$cleanedInput\" but couldn't run that command because $reason."
+                JarvisLog.e("ACTION_RESULT", errMsg, t)
+                DeviceCommandResult(executed = false, displayMessage = errMsg, spokenMessage = errMsg)
             }
+
+            JarvisLog.d("ACTION_RESULT", "executed=${cmdResult.executed} msg=\"${cmdResult.displayMessage}\"")
 
             val engineLabel = when {
                 !settings.jarvisDeviceControlEnabled -> "JARVIS · Permission Required"
@@ -126,12 +151,18 @@ class JarvisIntentDispatcher(
             )
         }
 
-        // 3. Q&A / Conversation Mode: switch JARVIS memory cleanly to Q&A (zero ACTION: tags)
+        // 3. Q&A / Conversation Mode: no device rule matched -> fall back to Q&A (zero ACTION: tags)
+        JarvisLog.d("INTENT_CLASSIFIED", "mode=QA_CONVERSATION (no deterministic device rule matched)")
         JarvisStateBus.update { it.copy(activeMemoryMode = JarvisMemoryMode.QA_CONVERSATION) }
 
         var learnedOnline = false
         val response = withContext(Dispatchers.IO) {
             val deterministic = LocalDeterministicSolver.trySolve(cleanedInput)
+            if (deterministic != null) {
+                JarvisLog.d("ACTION_CHOSEN", "Deterministic Q&A solver matched: ${deterministic.engineLabel}")
+            } else {
+                JarvisLog.d("ACTION_CHOSEN", "RAG + Local LLM Q&A (model=${settings.activeModelName ?: "Instant RAG"})")
+            }
             var retrieval = ragEngine.retrieve(cleanedInput, limit = 5)
             val isOnline = connectivityObserver.status.value.isOnline
 
@@ -169,7 +200,8 @@ class JarvisIntentDispatcher(
         }
 
         val cleanAnswer = JarvisDeviceCommandExecutor.stripActionTags(response.answer)
-            .ifBlank { "I heard your question, but couldn't generate a clear answer right now. Please try asking again." }
+            .ifBlank { "I couldn't generate an answer for \"$cleanedInput\"." }
+        JarvisLog.d("ACTION_RESULT", "Q&A engine=${response.engineUsed} answerLen=${cleanAnswer.length}")
 
         val cleanSpoken = JarvisDeviceCommandExecutor.stripActionTags(
             response.spokenSummary.ifBlank { OnDeviceLlmEngine.cleanForSpeech(cleanAnswer) }

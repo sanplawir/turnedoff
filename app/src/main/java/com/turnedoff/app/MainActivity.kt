@@ -201,6 +201,8 @@ private fun TurnedOffRoot(vm: MainViewModel) {
         hasMicPermission = granted || checkMic()
         if (granted) {
             pendingMicAction?.invoke()
+        } else {
+            vm.reportMicPermissionDenied()
         }
         pendingMicAction = null
     }
@@ -421,7 +423,15 @@ private fun TurnedOffRoot(vm: MainViewModel) {
                             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         }
                     },
-                    onClearLearnedApps = vm::clearLearnedAppLayouts
+                    onClearLearnedApps = vm::clearLearnedAppLayouts,
+                    onDownloadSpeakerModel = vm::downloadSpeakerModel,
+                    onToggleVoiceprint = vm::setVoiceprintEnabled,
+                    onSelectVoiceprintSensitivity = vm::setVoiceprintSensitivity,
+                    onStartVoiceprintEnrollment = { requestMicThen { vm.startVoiceprintEnrollment() } },
+                    onRecordEnrollmentPhrase = { requestMicThen { vm.recordNextEnrollmentPhrase() } },
+                    onStopEnrollmentPhrase = vm::stopEnrollmentRecordingEarly,
+                    onCancelVoiceprintEnrollment = vm::cancelVoiceprintEnrollment,
+                    onDeleteVoiceprint = vm::deleteVoiceprint
                 )
                 2 -> FeedsScreen(
                     state = state,

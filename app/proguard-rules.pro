@@ -45,8 +45,7 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 
-# Strip verbose debug logs in release APK
+# Keep Log.d / Log.e / Log.w intact in release builds so adb logcat diagnostics always work
 -assumenosideeffects class android.util.Log {
     public static int v(...);
-    public static int d(...);
 }

@@ -32,6 +32,26 @@ class JarvisInAppVoiceController(
     private var usingVosk = false
     private var latestPartial = ""
 
+    private fun releaseAudioManagerOwnership(resumeBackground: Boolean) {
+        JarvisVoiceService.inAppMicOwnsEngine.set(false)
+        app.audioInputManager.release(AudioInputOwner.CONVERSATION_MIC, resumeBackground = resumeBackground)
+        if (resumeBackground) {
+            JarvisVoiceService.resumeAfterInApp(context)
+        }
+    }
+
+    private fun stopLocalRecordersOnly() {
+        stopSystemListeningInternal()
+        if (usingNeural) {
+            app.neuralVoiceEngine.stop()
+            usingNeural = false
+        }
+        if (usingVosk) {
+            app.voskEngine.stop()
+            usingVosk = false
+        }
+    }
+
     private val speaker = JarvisSpeaker(
         context = context,
         onSubtitleUpdate = { sub ->
@@ -42,8 +62,7 @@ class JarvisInAppVoiceController(
                 if (speaking) {
                     it.copy(mode = JarvisMode.SPEAKING)
                 } else {
-                    JarvisVoiceService.inAppMicOwnsEngine.set(false)
-                    JarvisVoiceService.resumeAfterInApp(context)
+                    releaseAudioManagerOwnership(resumeBackground = true)
                     it.copy(mode = if (it.isBackgroundRunning) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE)
                 }
             }
@@ -87,16 +106,15 @@ class JarvisInAppVoiceController(
             mainHandler.post {
                 val resolved = finalText.trim().ifBlank { latestPartial.trim() }
                 latestPartial = ""
-                if (!JarvisStateBus.state.value.isBackgroundRunning) {
-                    app.neuralVoiceEngine.stop()
-                    app.voskEngine.stop()
-                }
+                JarvisLog.d("TRANSCRIPT", "In-app Conversation mic final=\"$resolved\"")
+                stopLocalRecordersOnly()
                 if (resolved.isNotBlank()) {
                     val wake = WakePhraseMatcher.match(resolved)
                     val stripped = if (wake.matched && wake.trailingCommand.isNotBlank()) {
                         wake.trailingCommand
                     } else resolved
                     val cleanQuery = SpokenTextNormalizer.normalize(stripped).ifBlank { stripped }
+                    app.audioInputManager.release(AudioInputOwner.CONVERSATION_MIC, resumeBackground = false)
                     JarvisStateBus.update {
                         it.copy(
                             mode = JarvisMode.THINKING,
@@ -106,12 +124,15 @@ class JarvisInAppVoiceController(
                     }
                     onTranscriptReady(cleanQuery)
                 } else {
+                    val msg = "Didn't catch any speech. Tap the mic to speak again."
+                    app.audioInputManager.reportError(AudioInputOwner.CONVERSATION_MIC, msg)
                     JarvisVoiceService.inAppMicOwnsEngine.set(false)
                     JarvisVoiceService.resumeAfterInApp(context)
                     JarvisStateBus.update {
                         it.copy(
                             mode = if (it.isBackgroundRunning) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE,
-                            liveSubtitle = "Didn't catch any speech. Tap the mic to speak again."
+                            liveSubtitle = msg,
+                            statusNote = msg
                         )
                     }
                 }
@@ -120,6 +141,8 @@ class JarvisInAppVoiceController(
 
         override fun onEngineError(message: String) {
             mainHandler.post {
+                stopLocalRecordersOnly()
+                app.audioInputManager.reportError(AudioInputOwner.CONVERSATION_MIC, message)
                 JarvisVoiceService.inAppMicOwnsEngine.set(false)
                 JarvisVoiceService.resumeAfterInApp(context)
                 JarvisStateBus.update {
@@ -136,11 +159,34 @@ class JarvisInAppVoiceController(
     fun startListening(isOffline: Boolean) {
         mainHandler.post {
             speaker.stop()
-            stopSystemListeningInternal()
+            stopLocalRecordersOnly()
             latestPartial = ""
 
-            // Synchronously claim engine ownership BEFORE pauseForInApp so async intents NEVER kill in-app mic!
+            // Acquire exclusive mic ownership via SharedAudioInputManager:
+            // checks RECORD_AUDIO permission AND synchronously stops background "Jarvis Assemble" BEFORE starting!
             JarvisVoiceService.inAppMicOwnsEngine.set(true)
+            val acquired = app.audioInputManager.acquire(
+                owner = AudioInputOwner.CONVERSATION_MIC,
+                engineName = "Initializing...",
+                onPreempted = {
+                    mainHandler.post { stopLocalRecordersOnly() }
+                }
+            )
+            if (acquired.isFailure) {
+                val errMsg = acquired.exceptionOrNull()?.message
+                    ?: "Microphone permission is required to talk to JARVIS."
+                JarvisVoiceService.inAppMicOwnsEngine.set(false)
+                JarvisStateBus.update {
+                    it.copy(
+                        mode = if (it.isBackgroundRunning) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE,
+                        liveSubtitle = errMsg,
+                        statusNote = errMsg
+                    )
+                }
+                return@post
+            }
+
+            // Also notify service in case it holds a system SpeechRecognizer
             JarvisVoiceService.pauseForInApp(context)
 
             val neuralPaths = app.offlineVoiceModelManager.getNeuralModelPaths()
@@ -159,7 +205,8 @@ class JarvisInAppVoiceController(
             if (sr == null) {
                 if (neuralPaths != null && startNeuralDirect(neuralPaths)) return@post
                 if (voskPath != null && startVoskDirect(voskPath)) return@post
-                val hint = "Install the Neural Offline Voice Pack (~68 MB) in the JARVIS tab to talk offline & online!"
+                val hint = "Voice recognizer unavailable (no offline voice model loaded and system SpeechRecognizer unavailable). Install the Neural Voice Pack (~68 MB) in the JARVIS tab."
+                app.audioInputManager.reportError(AudioInputOwner.CONVERSATION_MIC, hint)
                 JarvisVoiceService.inAppMicOwnsEngine.set(false)
                 JarvisVoiceService.resumeAfterInApp(context)
                 JarvisStateBus.update {
@@ -174,11 +221,13 @@ class JarvisInAppVoiceController(
 
             usingNeural = false
             usingVosk = false
+            val engineName = if (isOffline) "On-Device Speech" else "Google Speech"
+            app.audioInputManager.updateEngineName(AudioInputOwner.CONVERSATION_MIC, engineName)
             JarvisStateBus.update {
                 it.copy(
                     mode = JarvisMode.COMMAND_LISTENING,
                     liveSubtitle = "Listening... speak your question.",
-                    engineStatus = if (isOffline) "On-Device Speech Active" else "Google Speech Active",
+                    engineStatus = "$engineName Active",
                     statusNote = null
                 )
             }
@@ -224,6 +273,8 @@ class JarvisInAppVoiceController(
                                 wake.trailingCommand
                             } else text
                             val finalQuery = SpokenTextNormalizer.normalize(stripped).ifBlank { stripped }
+                            JarvisLog.d("TRANSCRIPT", "In-app SpeechRecognizer final=\"$finalQuery\"")
+                            app.audioInputManager.release(AudioInputOwner.CONVERSATION_MIC, resumeBackground = false)
                             JarvisStateBus.update {
                                 it.copy(
                                     mode = JarvisMode.THINKING,
@@ -233,12 +284,15 @@ class JarvisInAppVoiceController(
                             }
                             onTranscriptReady(finalQuery)
                         } else {
+                            val msg = "Didn't catch that. Tap the mic to try again."
+                            app.audioInputManager.reportError(AudioInputOwner.CONVERSATION_MIC, msg)
                             JarvisVoiceService.inAppMicOwnsEngine.set(false)
                             JarvisVoiceService.resumeAfterInApp(context)
                             JarvisStateBus.update {
                                 it.copy(
                                     mode = if (it.isBackgroundRunning) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE,
-                                    liveSubtitle = "Didn't catch that. Tap the mic to try again."
+                                    liveSubtitle = msg,
+                                    statusNote = msg
                                 )
                             }
                         }
@@ -248,8 +302,10 @@ class JarvisInAppVoiceController(
                         val fallbackText = latestPartial.trim()
                         latestPartial = ""
                         stopSystemListeningInternal()
+                        JarvisLog.e("MIC_START", "In-app SpeechRecognizer onError code=$error partial=\"$fallbackText\"")
                         if (fallbackText.isNotBlank()) {
                             val normalized = SpokenTextNormalizer.normalize(fallbackText).ifBlank { fallbackText }
+                            app.audioInputManager.release(AudioInputOwner.CONVERSATION_MIC, resumeBackground = false)
                             JarvisStateBus.update {
                                 it.copy(
                                     mode = JarvisMode.THINKING,
@@ -264,17 +320,23 @@ class JarvisInAppVoiceController(
                         if (neuralPaths != null && startNeuralDirect(neuralPaths)) return
                         if (voskPath != null && startVoskDirect(voskPath)) return
 
-                        JarvisVoiceService.inAppMicOwnsEngine.set(false)
-                        JarvisVoiceService.resumeAfterInApp(context)
                         val offlineErr = error == SpeechRecognizer.ERROR_NETWORK ||
                             error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
                             error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
                             error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
-                        val msg = if (offlineErr || isOffline) {
-                            "Device speech unavailable offline. Install the Neural Voice Pack (~68 MB) in the JARVIS tab!"
-                        } else {
-                            "Couldn't hear speech. Tap the mic to try again."
+                        val msg = when {
+                            error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                                "Microphone permission denied. Grant RECORD_AUDIO permission to talk."
+                            error == SpeechRecognizer.ERROR_AUDIO || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
+                                "Microphone is busy or unavailable (error $error). Tap the mic to try again."
+                            offlineErr || isOffline ->
+                                "Device speech unavailable offline (error $error). Install the Neural Voice Pack (~68 MB) in the JARVIS tab."
+                            else ->
+                                "Couldn't hear speech (error $error). Tap the mic to try again."
                         }
+                        app.audioInputManager.reportError(AudioInputOwner.CONVERSATION_MIC, msg)
+                        JarvisVoiceService.inAppMicOwnsEngine.set(false)
+                        JarvisVoiceService.resumeAfterInApp(context)
                         JarvisStateBus.update {
                             it.copy(
                                 mode = if (it.isBackgroundRunning) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE,
@@ -296,16 +358,19 @@ class JarvisInAppVoiceController(
                 }
                 systemRecognizer = sr
                 sr.startListening(intent)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                JarvisLog.e("MIC_START", "In-app SpeechRecognizer startListening threw exception", t)
                 if (neuralPaths != null && startNeuralDirect(neuralPaths)) return@post
                 if (voskPath != null && startVoskDirect(voskPath)) return@post
+                val err = "Unable to start microphone: ${t.message ?: t.javaClass.simpleName}"
+                app.audioInputManager.reportError(AudioInputOwner.CONVERSATION_MIC, err)
                 JarvisVoiceService.inAppMicOwnsEngine.set(false)
                 JarvisVoiceService.resumeAfterInApp(context)
                 JarvisStateBus.update {
                     it.copy(
                         mode = JarvisMode.IDLE,
-                        liveSubtitle = "Unable to start microphone.",
-                        statusNote = "Unable to start microphone."
+                        liveSubtitle = err,
+                        statusNote = err
                     )
                 }
             }
@@ -316,6 +381,7 @@ class JarvisInAppVoiceController(
         app.voskEngine.stop()
         usingNeural = true
         usingVosk = false
+        app.audioInputManager.updateEngineName(AudioInputOwner.CONVERSATION_MIC, "Neural Zipformer2")
         JarvisStateBus.update {
             it.copy(
                 mode = JarvisMode.COMMAND_LISTENING,
@@ -327,6 +393,7 @@ class JarvisInAppVoiceController(
         val ok = app.neuralVoiceEngine.start(paths, VoskOfflineVoiceEngine.ListenMode.COMMAND_DICTATION, offlineListener)
         if (!ok) {
             usingNeural = false
+            JarvisLog.e("MIC_START", "NeuralOfflineVoiceEngine.start returned false for in-app mic")
         }
         return ok
     }
@@ -335,6 +402,7 @@ class JarvisInAppVoiceController(
         app.neuralVoiceEngine.stop()
         usingNeural = false
         usingVosk = true
+        app.audioInputManager.updateEngineName(AudioInputOwner.CONVERSATION_MIC, "Vosk Offline")
         JarvisStateBus.update {
             it.copy(
                 mode = JarvisMode.COMMAND_LISTENING,
@@ -346,14 +414,14 @@ class JarvisInAppVoiceController(
         val ok = app.voskEngine.start(voskPath, VoskOfflineVoiceEngine.ListenMode.COMMAND_DICTATION, offlineListener)
         if (!ok) {
             usingVosk = false
+            JarvisLog.e("MIC_START", "VoskOfflineVoiceEngine.start returned false for in-app mic")
         }
         return ok
     }
 
     fun speak(text: String) {
         if (text.isBlank()) {
-            JarvisVoiceService.inAppMicOwnsEngine.set(false)
-            JarvisVoiceService.resumeAfterInApp(context)
+            releaseAudioManagerOwnership(resumeBackground = true)
             return
         }
         speaker.speak(text)
@@ -367,6 +435,7 @@ class JarvisInAppVoiceController(
                 val text = SpokenTextNormalizer.normalize(latestPartial.trim()).ifBlank { latestPartial.trim() }
                 latestPartial = ""
                 stopSystemListeningInternal()
+                app.audioInputManager.release(AudioInputOwner.CONVERSATION_MIC, resumeBackground = false)
                 onTranscriptReady(text)
             }
             else -> stopAll()
@@ -375,15 +444,9 @@ class JarvisInAppVoiceController(
 
     fun stopAll() {
         mainHandler.post {
-            stopSystemListeningInternal()
-            JarvisVoiceService.inAppMicOwnsEngine.set(false)
-            if (!JarvisStateBus.state.value.isBackgroundRunning) {
-                app.neuralVoiceEngine.stop()
-                app.voskEngine.stop()
-            } else {
-                JarvisVoiceService.resumeAfterInApp(context)
-            }
+            stopLocalRecordersOnly()
             speaker.stop()
+            releaseAudioManagerOwnership(resumeBackground = true)
             JarvisStateBus.update {
                 it.copy(
                     mode = if (it.isBackgroundRunning) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE,
@@ -395,8 +458,8 @@ class JarvisInAppVoiceController(
 
     fun release() {
         mainHandler.post {
-            JarvisVoiceService.inAppMicOwnsEngine.set(false)
-            stopSystemListeningInternal()
+            stopLocalRecordersOnly()
+            releaseAudioManagerOwnership(resumeBackground = true)
             speaker.shutdown()
         }
     }

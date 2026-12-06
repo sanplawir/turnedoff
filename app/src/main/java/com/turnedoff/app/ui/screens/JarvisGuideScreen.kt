@@ -34,6 +34,9 @@ import com.turnedoff.app.ui.components.JarvisRobotOrbCompose
 import com.turnedoff.app.ui.components.StatusPill
 import com.turnedoff.app.ui.theme.TurnedOffColors
 import com.turnedoff.app.voice.JarvisMode
+import com.turnedoff.app.voice.SpeakerVerificationEngine
+import com.turnedoff.app.voice.VoiceprintDecision
+import com.turnedoff.app.voice.VoiceprintSensitivity
 
 @Composable
 fun JarvisGuideScreen(
@@ -60,6 +63,14 @@ fun JarvisGuideScreen(
     onRequestCameraPermission: () -> Unit,
     onRequestAccessibilityPermission: () -> Unit,
     onClearLearnedApps: () -> Unit,
+    onDownloadSpeakerModel: () -> Unit,
+    onToggleVoiceprint: (Boolean) -> Unit,
+    onSelectVoiceprintSensitivity: (VoiceprintSensitivity) -> Unit,
+    onStartVoiceprintEnrollment: () -> Unit,
+    onRecordEnrollmentPhrase: () -> Unit,
+    onStopEnrollmentPhrase: () -> Unit,
+    onCancelVoiceprintEnrollment: () -> Unit,
+    onDeleteVoiceprint: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val voice = state.jarvisVoiceState
@@ -442,6 +453,282 @@ fun JarvisGuideScreen(
                         TextButton(onClick = onClearLearnedApps) {
                             Text("Clear", color = TurnedOffColors.Coral)
                         }
+                    }
+                }
+            }
+        }
+
+        // Owner Voiceprint (Offline Neural Speaker Verification) & Debug Telemetry Card
+        item(key = "owner_voiceprint") {
+            val vp = state.voiceprintDebug
+            val currentSens = VoiceprintSensitivity.fromName(state.settings.voiceprintSensitivity)
+            GuideCard(title = "Owner Voiceprint (Offline Neural Speaker ID)") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when {
+                                vp.isEnrolled -> "Owner Voiceprint Enrolled (Encrypted AES-GCM)"
+                                vp.isModelInstalled -> "WeSpeaker ResNet34-LM Ready (~25.3 MB)"
+                                else -> "Install Neural Speaker Model (~25.3 MB)"
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = TurnedOffColors.TextPrimary
+                        )
+                        Text(
+                            text = "Uses Sherpa-ONNX neural speaker embeddings + cosine similarity (volume-invariant) so JARVIS obeys only your voice and silently ignores other speakers. Not security authentication—sensitive actions still require on-screen confirmation.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TurnedOffColors.TextSecondary
+                        )
+                    }
+                    StatusPill(
+                        label = when {
+                            vp.isEnrolled && state.settings.voiceprintEnabled -> "ACTIVE"
+                            vp.isEnrolled -> "ENROLLED"
+                            vp.isModelInstalled -> "READY"
+                            else -> "OPTIONAL"
+                        },
+                        accent = if (vp.isEnrolled) TurnedOffColors.Emerald else TurnedOffColors.Cyan,
+                        background = if (vp.isEnrolled) TurnedOffColors.EmeraldDim else TurnedOffColors.CyanDim
+                    )
+                }
+
+                if (state.isDownloadingSpeakerModel) {
+                    LinearProgressIndicator(
+                        progress = { state.speakerModelProgress },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = TurnedOffColors.Cyan,
+                        trackColor = TurnedOffColors.SurfaceElevated
+                    )
+                    Text(
+                        text = state.speakerModelStatusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TurnedOffColors.Cyan
+                    )
+                } else if (!vp.isModelInstalled) {
+                    Button(
+                        onClick = onDownloadSpeakerModel,
+                        enabled = state.networkStatus.isOnline,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TurnedOffColors.Cyan,
+                            contentColor = TurnedOffColors.Canvas
+                        )
+                    ) {
+                        Text(
+                            text = if (state.networkStatus.isOnline) "Download WeSpeaker Neural Model (~25.3 MB)" else "Connect Online Once to Download Speaker Model",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                if (vp.isModelInstalled) {
+                    if (vp.isEnrolled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Only Obey Enrolled Owner Voice",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = TurnedOffColors.TextPrimary
+                                )
+                                Text(
+                                    text = "Verifies wake + command audio (>=1.5s) before running speech recognition/commands.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TurnedOffColors.TextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = state.settings.voiceprintEnabled,
+                                onCheckedChange = onToggleVoiceprint,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = TurnedOffColors.Canvas,
+                                    checkedTrackColor = TurnedOffColors.Emerald
+                                )
+                            )
+                        }
+
+                        // Sensitivity Selector (Strict / Balanced / Relaxed)
+                        Text(
+                            text = "Verification Sensitivity (Threshold: ${currentSens.threshold})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TurnedOffColors.TextPrimary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            VoiceprintSensitivity.entries.forEach { preset ->
+                                val selected = preset == currentSens
+                                OutlinedButton(
+                                    onClick = { onSelectVoiceprintSensitivity(preset) },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        if (selected) TurnedOffColors.Emerald else TurnedOffColors.Border
+                                    ),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (selected) TurnedOffColors.EmeraldDim else TurnedOffColors.Canvas
+                                    )
+                                ) {
+                                    Text(
+                                        text = preset.displayName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) TurnedOffColors.Emerald else TurnedOffColors.TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 8-Phrase Guided Enrollment Flow
+                    if (state.isEnrollingVoiceprint) {
+                        val stepIdx = state.enrollmentStepIndex.coerceIn(0, SpeakerVerificationEngine.ENROLLMENT_PROMPTS.lastIndex)
+                        val promptText = SpeakerVerificationEngine.ENROLLMENT_PROMPTS[stepIdx]
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(TurnedOffColors.Canvas)
+                                .border(1.dp, TurnedOffColors.Cyan.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "VOICE ENROLLMENT · PHRASE ${stepIdx + 1} OF ${SpeakerVerificationEngine.REQUIRED_ENROLLMENT_PHRASES}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TurnedOffColors.Cyan
+                            )
+                            LinearProgressIndicator(
+                                progress = { stepIdx.toFloat() / SpeakerVerificationEngine.REQUIRED_ENROLLMENT_PHRASES.toFloat() },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = TurnedOffColors.Emerald,
+                                trackColor = TurnedOffColors.SurfaceElevated
+                            )
+                            Text(
+                                text = "\"$promptText\"",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TurnedOffColors.TextPrimary
+                            )
+                            if (state.isRecordingEnrollmentPhrase) {
+                                LinearProgressIndicator(
+                                    progress = { state.enrollmentMicLevel.coerceIn(0.05f, 1f) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = TurnedOffColors.Emerald,
+                                    trackColor = TurnedOffColors.SurfaceElevated
+                                )
+                            }
+                            if (state.enrollmentFeedback.isNotBlank()) {
+                                Text(
+                                    text = state.enrollmentFeedback,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TurnedOffColors.Amber
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = if (state.isRecordingEnrollmentPhrase) onStopEnrollmentPhrase else onRecordEnrollmentPhrase,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (state.isRecordingEnrollmentPhrase) TurnedOffColors.Emerald else TurnedOffColors.Cyan,
+                                        contentColor = TurnedOffColors.Canvas
+                                    )
+                                ) {
+                                    Text(
+                                        text = if (state.isRecordingEnrollmentPhrase) "Done Speaking" else "Record Phrase ${stepIdx + 1}",
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = onCancelVoiceprintEnrollment,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Coral)
+                                ) {
+                                    Text("Cancel", color = TurnedOffColors.Coral)
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onStartVoiceprintEnrollment,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = TurnedOffColors.Emerald,
+                                    contentColor = TurnedOffColors.Canvas
+                                )
+                            ) {
+                                Text(
+                                    text = if (vp.isEnrolled) "Re-train Voice" else "Enroll Voice (8 Phrases)",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            if (vp.isEnrolled) {
+                                OutlinedButton(
+                                    onClick = onDeleteVoiceprint,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, TurnedOffColors.Coral)
+                                ) {
+                                    Text("Delete Voiceprint", color = TurnedOffColors.Coral)
+                                }
+                            }
+                        }
+                    }
+
+                    // Speaker Verification Debug Panel
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(TurnedOffColors.Canvas)
+                            .border(1.dp, TurnedOffColors.Border, RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "SPEAKER VERIFICATION DEBUG",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TurnedOffColors.Cyan
+                        )
+                        val scoreText = vp.lastScore?.let { String.format("%.3f", it) } ?: "—"
+                        val decisionText = vp.lastDecision?.name ?: "NO ATTEMPTS YET"
+                        val decisionColor = when (vp.lastDecision) {
+                            VoiceprintDecision.ACCEPTED -> TurnedOffColors.Emerald
+                            VoiceprintDecision.REJECTED, VoiceprintDecision.TOO_SHORT, VoiceprintDecision.ERROR -> TurnedOffColors.Coral
+                            else -> TurnedOffColors.TextSecondary
+                        }
+                        Text(
+                            text = "Last Score: $scoreText  ·  Threshold: ${String.format("%.2f", vp.currentThreshold)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TurnedOffColors.TextPrimary
+                        )
+                        Text(
+                            text = "Decision: $decisionText (${vp.lastStage.ifBlank { "IDLE" }})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = decisionColor
+                        )
+                        Text(
+                            text = "Utterance: ${String.format("%.2f", vp.lastDurationSeconds)}s  ·  Volume RMS: ${String.format("%.4f", vp.lastInputRms)} (score is volume-invariant)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TurnedOffColors.TextSecondary
+                        )
                     }
                 }
             }

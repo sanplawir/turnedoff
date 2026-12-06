@@ -1,8 +1,8 @@
 {
-  "versionCode": 12,
-  "versionName": "1.8.0",
-  "releaseNotes": "v1.8.0 — Dual-Mode JARVIS Intent Engine & Secure Cross-App UI Control: (1) Completely eliminated ACTION:GOOGLE_SEARCH / YOUTUBE_SEARCH / MAPS_SEARCH leaks by removing ACTION tag syntax from Q&A prompts, scrubbing bare ACTION: tokens, and routing questions directly to clean Q&A while automatically switching JARVIS memory to Device Control on instructions; (2) Added secure cross-app UI automation via optional JARVIS App Controller (AccessibilityService) + self-learning AppUiMemoryStore so JARVIS can search, find, and open items inside third-party apps (e.g., \"find in notes app the title steam app and open it\", \"open settings and tap battery\") while blocking passwords, payments, installers, and destructive actions.",
-  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.8.0/turnedoff-arm64.apk",
+  "versionCode": 13,
+  "versionName": "1.9.0",
+  "releaseNotes": "v1.9.0 — 4-Bug Reliability Pass + Offline Neural Owner Voiceprint: (1) Fixed popup vanishing without answering by guarding overlay dismiss until a final answer/error is shown, wrapping LLM inference & dispatch in timeouts + explicit error handling, and logging every pipeline stage (JarvisPipeline); (2) Replaced LLM-driven commands with a 100% deterministic rule-based intent router (open app, play music, flashlight, alarm/timer, call, search, settings, cross-app tasks); (3) Fixed \"play <song> by <artist>\" with proper MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH (EXTRA_MEDIA_FOCUS, QUERY, TITLE, ARTIST), deep-link fallbacks (spotify:search: / music.youtube.com), and Android 11+ <queries>; (4) Created SharedAudioInputManager single-owner mic arbiter so Conversation tab mic stops/resumes background \"Jarvis Assemble\" cleanly with permission & error UI; (5) Added offline Sherpa-ONNX WeSpeaker ResNet34-LM Owner Voiceprint (8-phrase enrollment, Android Keystore AES-256-GCM encrypted profile, >=1.5s wake+command verification, Strict/Balanced/Relaxed sensitivity, and Verification Debug panel).",
+  "downloadUrl": "https://github.com/sanplawir/turnedoff/releases/download/v1.9.0/turnedoff-arm64.apk",
   "siteUrl": "https://sanplawir.github.io/turnedoff/",
-  "sha256": "61cab97306ac225260faf5b0751905d9283ce47eb9f506ac190fdc5ad748f368"
+  "sha256": "92677a90573bc8bb5cd8aa604b15d6600f51aa7f278cf50d1bac84df951a2701"
 }

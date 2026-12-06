@@ -17,10 +17,14 @@ import com.turnedoff.app.update.AppSelfUpdater
 import com.turnedoff.app.update.AppUpdateChecker
 import com.turnedoff.app.voice.AppAutomationEngine
 import com.turnedoff.app.voice.AppUiMemoryStore
+import com.turnedoff.app.voice.EncryptedVoiceprintStore
 import com.turnedoff.app.voice.JarvisDeviceCommandExecutor
 import com.turnedoff.app.voice.JarvisIntentDispatcher
 import com.turnedoff.app.voice.NeuralOfflineVoiceEngine
 import com.turnedoff.app.voice.OfflineVoiceModelManager
+import com.turnedoff.app.voice.SharedAudioInputManager
+import com.turnedoff.app.voice.SpeakerVerificationEngine
+import com.turnedoff.app.voice.VoiceprintEnrollmentRecorder
 import com.turnedoff.app.voice.VoskOfflineVoiceEngine
 
 class TurnedOffApp : Application(), Configuration.Provider {
@@ -36,6 +40,14 @@ class TurnedOffApp : Application(), Configuration.Provider {
     val llmEngine: OnDeviceLlmEngine by lazy { OnDeviceLlmEngine(this) }
     val modelManager: ModelManager by lazy { ModelManager(this) }
     val offlineVoiceModelManager: OfflineVoiceModelManager by lazy { OfflineVoiceModelManager(this) }
+    val audioInputManager: SharedAudioInputManager by lazy { SharedAudioInputManager(this) }
+    val encryptedVoiceprintStore: EncryptedVoiceprintStore by lazy { EncryptedVoiceprintStore(this) }
+    val speakerVerificationEngine: SpeakerVerificationEngine by lazy {
+        SpeakerVerificationEngine(this, encryptedVoiceprintStore)
+    }
+    val voiceprintEnrollmentRecorder: VoiceprintEnrollmentRecorder by lazy {
+        VoiceprintEnrollmentRecorder(audioInputManager)
+    }
     val neuralVoiceEngine: NeuralOfflineVoiceEngine by lazy { NeuralOfflineVoiceEngine(this) }
     val voskEngine: VoskOfflineVoiceEngine by lazy { VoskOfflineVoiceEngine(this) }
     val deviceCommandExecutor: JarvisDeviceCommandExecutor by lazy { JarvisDeviceCommandExecutor(this) }

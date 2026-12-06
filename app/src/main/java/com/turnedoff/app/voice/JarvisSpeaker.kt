@@ -36,10 +36,10 @@ class JarvisSpeaker(
     private var watchdogRunnable: Runnable? = null
 
     init {
-        runCatching {
+        try {
             tts = TextToSpeech(context.applicationContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
-                    runCatching {
+                    try {
                         val langResult = tts?.setLanguage(Locale.US)
                         if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
                             tts?.setLanguage(Locale.getDefault())
@@ -53,15 +53,22 @@ class JarvisSpeaker(
                         tts?.setSpeechRate(1.04f)
                         tts?.setPitch(0.96f)
                         attachListener()
+                    } catch (t: Throwable) {
+                        JarvisLog.e("TTS", "Failed to configure TextToSpeech attributes", t)
                     }
                     isReady = true
+                    JarvisLog.d("TTS", "TextToSpeech initialized successfully")
                     val queued = pendingSpeak
                     pendingSpeak = null
                     if (queued != null) {
                         mainHandler.post { speak(queued.first, queued.second) }
                     }
+                } else {
+                    JarvisLog.e("TTS", "TextToSpeech init failed with status=$status")
                 }
             }
+        } catch (t: Throwable) {
+            JarvisLog.e("TTS", "TextToSpeech constructor threw exception", t)
         }
     }
 
@@ -174,7 +181,12 @@ class JarvisSpeaker(
                     lastUtteranceId = id
                 }
                 val queueMode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                val rc = runCatching { tts?.speak(chunk, queueMode, null, id) }.getOrDefault(TextToSpeech.ERROR)
+                val rc = try {
+                    tts?.speak(chunk, queueMode, null, id) ?: TextToSpeech.ERROR
+                } catch (t: Throwable) {
+                    JarvisLog.e("TTS", "tts.speak threw exception on chunk=$idx", t)
+                    TextToSpeech.ERROR
+                }
                 if (rc == TextToSpeech.SUCCESS) anyQueued = true
             }
 
@@ -204,7 +216,11 @@ class JarvisSpeaker(
         currentDoneCallback = null
         lastUtteranceId = null
         chunkTextById.clear()
-        runCatching { tts?.stop() }
+        try {
+            tts?.stop()
+        } catch (t: Throwable) {
+            JarvisLog.e("TTS", "tts.stop threw exception", t)
+        }
         if (notifyState) {
             onSpeakingStateChanged(false)
         }
@@ -212,7 +228,11 @@ class JarvisSpeaker(
 
     fun shutdown() {
         stop()
-        runCatching { tts?.shutdown() }
+        try {
+            tts?.shutdown()
+        } catch (t: Throwable) {
+            JarvisLog.e("TTS", "tts.shutdown threw exception", t)
+        }
         tts = null
         isReady = false
     }

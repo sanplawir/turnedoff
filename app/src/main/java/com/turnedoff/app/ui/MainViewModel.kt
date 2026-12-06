@@ -20,12 +20,17 @@ import com.turnedoff.app.sync.NotificationHelper
 import com.turnedoff.app.sync.SyncScheduler
 import com.turnedoff.app.update.AppUpdateChecker
 import com.turnedoff.app.update.AppUpdateInfo
+import com.turnedoff.app.voice.AudioInputOwner
+import com.turnedoff.app.voice.AudioInputSnapshot
 import com.turnedoff.app.voice.JarvisDeviceCommandExecutor
 import com.turnedoff.app.voice.JarvisInAppVoiceController
 import com.turnedoff.app.voice.JarvisMode
 import com.turnedoff.app.voice.JarvisStateBus
 import com.turnedoff.app.voice.JarvisVoiceService
 import com.turnedoff.app.voice.JarvisVoiceState
+import com.turnedoff.app.voice.SpeakerVerificationEngine
+import com.turnedoff.app.voice.VoiceprintDebugState
+import com.turnedoff.app.voice.VoiceprintSensitivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -71,7 +76,17 @@ data class MainUiState(
     val isDownloadingVoicePack: Boolean = false,
     val voicePackProgress: Float = 0f,
     val voicePackStatusText: String = "",
-    val learnedAppCount: Int = 0
+    val learnedAppCount: Int = 0,
+    val audioInputSnapshot: AudioInputSnapshot = AudioInputSnapshot(),
+    val voiceprintDebug: VoiceprintDebugState = VoiceprintDebugState(),
+    val isDownloadingSpeakerModel: Boolean = false,
+    val speakerModelProgress: Float = 0f,
+    val speakerModelStatusText: String = "",
+    val isEnrollingVoiceprint: Boolean = false,
+    val enrollmentStepIndex: Int = 0,
+    val isRecordingEnrollmentPhrase: Boolean = false,
+    val enrollmentMicLevel: Float = 0f,
+    val enrollmentFeedback: String = ""
 )
 
 class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
@@ -96,7 +111,10 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
 
     private var downloadJob: Job? = null
     private var voicePackJob: Job? = null
+    private var speakerModelJob: Job? = null
+    private var enrollmentJob: Job? = null
     private var appUpdateJob: Job? = null
+    private val enrollmentEmbeddings = mutableListOf<FloatArray>()
     private var hasCheckedUpdateThisSession: Boolean = false
     private var lastAutoDetectedPath: String? = null
 
@@ -121,6 +139,16 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                     showBanner(voiceState.statusNote)
                     JarvisStateBus.update { it.copy(statusNote = null) }
                 }
+            }
+        }
+        viewModelScope.launch {
+            app.audioInputManager.snapshot.collect { snap ->
+                _uiState.update { it.copy(audioInputSnapshot = snap) }
+            }
+        }
+        viewModelScope.launch {
+            app.speakerVerificationEngine.debugState.collect { vp ->
+                _uiState.update { it.copy(voiceprintDebug = vp) }
             }
         }
         refreshAllState()
@@ -276,6 +304,9 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
                 val voicePackReady = offlineVoiceModelManager.isVoiceModelInstalled()
                 val voicePackBytes = offlineVoiceModelManager.getInstalledSizeBytes()
                 val learnedApps = app.appUiMemoryStore.getLearnedAppCount()
+                app.speakerVerificationEngine.refreshState(
+                    VoiceprintSensitivity.fromName(prefs.settings.value.voiceprintSensitivity)
+                )
 
                 // Clear stale activeModelPath if model file was removed externally
                 var currentSettings = prefs.settings.value
@@ -384,6 +415,19 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
 
     fun startInAppVoice() {
         inAppVoice.startListening(isOffline = !_uiState.value.networkStatus.isOnline)
+    }
+
+    fun reportMicPermissionDenied() {
+        val msg = "Microphone permission denied. Allow RECORD_AUDIO in Android Settings to use voice."
+        app.audioInputManager.reportError(AudioInputOwner.CONVERSATION_MIC, msg)
+        JarvisStateBus.update {
+            it.copy(
+                mode = if (it.isBackgroundRunning) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE,
+                liveSubtitle = msg,
+                statusNote = msg
+            )
+        }
+        showBanner(msg)
     }
 
     fun finishInAppDictationNow() {
@@ -532,6 +576,191 @@ class MainViewModel(private val app: TurnedOffApp) : ViewModel() {
             app.appUiMemoryStore.clearAll()
             _uiState.update { it.copy(learnedAppCount = 0) }
             showBanner("Cleared learned app UI layouts.")
+        }
+    }
+
+    // --- Neural Speaker Verification (Owner Voiceprint) ---
+
+    fun downloadSpeakerModel() {
+        if (_uiState.value.isDownloadingSpeakerModel) return
+        if (!_uiState.value.networkStatus.isOnline) {
+            showBanner("Connect to Wi-Fi or data once to download the ~25.3 MB Speaker Verification model.")
+            return
+        }
+        speakerModelJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isDownloadingSpeakerModel = true,
+                    speakerModelProgress = 0.02f,
+                    speakerModelStatusText = "Starting WeSpeaker ResNet34-LM download (~25.3 MB)..."
+                )
+            }
+            val result = app.speakerVerificationEngine.downloadSpeakerModel { pct, text ->
+                _uiState.update {
+                    it.copy(speakerModelProgress = pct, speakerModelStatusText = text)
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isDownloadingSpeakerModel = false,
+                    speakerModelProgress = 0f,
+                    speakerModelStatusText = ""
+                )
+            }
+            if (result.isSuccess) {
+                app.speakerVerificationEngine.refreshState(
+                    VoiceprintSensitivity.fromName(prefs.settings.value.voiceprintSensitivity)
+                )
+                showBanner("Neural Speaker Model installed! You can now enroll your 8-phrase Owner Voiceprint.")
+            } else {
+                showBanner("Speaker model download failed: ${result.exceptionOrNull()?.message ?: "Network error"}")
+            }
+        }
+    }
+
+    fun setVoiceprintEnabled(enabled: Boolean) {
+        if (enabled && !app.speakerVerificationEngine.isOwnerEnrolled()) {
+            showBanner("Enroll your 8-phrase Owner Voiceprint first before enabling speaker lock.")
+            return
+        }
+        prefs.setVoiceprintEnabled(enabled)
+        showBanner(
+            if (enabled) "Owner Voiceprint active: JARVIS silently ignores non-owner voices."
+            else "Owner Voiceprint paused."
+        )
+    }
+
+    fun setVoiceprintSensitivity(sensitivity: VoiceprintSensitivity) {
+        prefs.setVoiceprintSensitivity(sensitivity.name)
+        app.speakerVerificationEngine.refreshState(sensitivity)
+        showBanner("Voiceprint sensitivity set to ${sensitivity.displayName} (threshold ${sensitivity.threshold}).")
+    }
+
+    fun startVoiceprintEnrollment() {
+        if (!app.speakerVerificationEngine.isSpeakerModelInstalled()) {
+            showBanner("Install the ~25.3 MB Neural Speaker Model first.")
+            return
+        }
+        enrollmentJob?.cancel()
+        enrollmentEmbeddings.clear()
+        _uiState.update {
+            it.copy(
+                isEnrollingVoiceprint = true,
+                enrollmentStepIndex = 0,
+                isRecordingEnrollmentPhrase = false,
+                enrollmentMicLevel = 0f,
+                enrollmentFeedback = "Tap Record and read phrase 1 aloud at your normal voice."
+            )
+        }
+    }
+
+    fun recordNextEnrollmentPhrase() {
+        if (!_uiState.value.isEnrollingVoiceprint || _uiState.value.isRecordingEnrollmentPhrase) return
+        val step = _uiState.value.enrollmentStepIndex
+        if (step >= SpeakerVerificationEngine.REQUIRED_ENROLLMENT_PHRASES) return
+
+        enrollmentJob?.cancel()
+        enrollmentJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isRecordingEnrollmentPhrase = true,
+                    enrollmentMicLevel = 0f,
+                    enrollmentFeedback = "Listening... speak the phrase clearly (~2–4 seconds)."
+                )
+            }
+            val recResult = app.voiceprintEnrollmentRecorder.recordPhrase(
+                maxDurationMs = 4200L,
+                onMicLevel = { level ->
+                    _uiState.update { it.copy(enrollmentMicLevel = level) }
+                }
+            )
+            _uiState.update { it.copy(isRecordingEnrollmentPhrase = false, enrollmentMicLevel = 0f) }
+
+            if (recResult.isFailure) {
+                val err = recResult.exceptionOrNull()?.message ?: "Recording failed."
+                _uiState.update { it.copy(enrollmentFeedback = err) }
+                return@launch
+            }
+
+            val samples = recResult.getOrThrow()
+            val quality = SpeakerVerificationEngine.validateEnrollmentClip(samples)
+            if (!quality.valid) {
+                _uiState.update { it.copy(enrollmentFeedback = quality.reason) }
+                return@launch
+            }
+
+            _uiState.update { it.copy(enrollmentFeedback = "Computing neural speaker embedding...") }
+            val embedding = withContext(Dispatchers.Default) {
+                app.speakerVerificationEngine.computeEmbedding(samples)
+            }
+            if (embedding == null) {
+                _uiState.update {
+                    it.copy(enrollmentFeedback = "Could not extract neural voice embedding. Try speaking clearly for at least 1.5s.")
+                }
+                return@launch
+            }
+
+            enrollmentEmbeddings.add(embedding)
+            val nextStep = enrollmentEmbeddings.size
+            if (nextStep >= SpeakerVerificationEngine.REQUIRED_ENROLLMENT_PHRASES) {
+                val sens = VoiceprintSensitivity.fromName(prefs.settings.value.voiceprintSensitivity)
+                val saveRes = withContext(Dispatchers.IO) {
+                    app.speakerVerificationEngine.saveEnrolledProfile(enrollmentEmbeddings.toList(), sens)
+                }
+                if (saveRes.isSuccess) {
+                    prefs.setVoiceprintEnabled(true)
+                    enrollmentEmbeddings.clear()
+                    _uiState.update {
+                        it.copy(
+                            isEnrollingVoiceprint = false,
+                            enrollmentStepIndex = 0,
+                            enrollmentFeedback = ""
+                        )
+                    }
+                    showBanner("Owner Voiceprint enrolled & encrypted with Android Keystore! JARVIS now obeys your voice.")
+                } else {
+                    _uiState.update {
+                        it.copy(enrollmentFeedback = "Failed to save encrypted voiceprint: ${saveRes.exceptionOrNull()?.message}")
+                    }
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        enrollmentStepIndex = nextStep,
+                        enrollmentFeedback = "Phrase $nextStep captured! Tap Record for phrase ${nextStep + 1} of ${SpeakerVerificationEngine.REQUIRED_ENROLLMENT_PHRASES}."
+                    )
+                }
+            }
+        }
+    }
+
+    fun stopEnrollmentRecordingEarly() {
+        app.voiceprintEnrollmentRecorder.requestStopEarly()
+    }
+
+    fun cancelVoiceprintEnrollment() {
+        enrollmentJob?.cancel()
+        app.voiceprintEnrollmentRecorder.requestStopEarly()
+        enrollmentEmbeddings.clear()
+        _uiState.update {
+            it.copy(
+                isEnrollingVoiceprint = false,
+                enrollmentStepIndex = 0,
+                isRecordingEnrollmentPhrase = false,
+                enrollmentMicLevel = 0f,
+                enrollmentFeedback = ""
+            )
+        }
+    }
+
+    fun deleteVoiceprint() {
+        cancelVoiceprintEnrollment()
+        viewModelScope.launch(Dispatchers.IO) {
+            prefs.setVoiceprintEnabled(false)
+            app.speakerVerificationEngine.deleteOwnerProfile(
+                VoiceprintSensitivity.fromName(prefs.settings.value.voiceprintSensitivity)
+            )
+            showBanner("Owner Voiceprint deleted from device.")
         }
     }
 

@@ -57,6 +57,7 @@ import com.turnedoff.app.ui.components.MicIcon
 import com.turnedoff.app.ui.components.SendArrowIcon
 import com.turnedoff.app.ui.components.TurnedOffLogoMark
 import com.turnedoff.app.ui.theme.TurnedOffColors
+import com.turnedoff.app.voice.AudioInputStatus
 import com.turnedoff.app.voice.JarvisMemoryMode
 import com.turnedoff.app.voice.JarvisMode
 
@@ -139,11 +140,14 @@ fun AskScreen(
             }
         }
 
-        // Live In-App JARVIS Robot Orb + Speaking/Dictation Subtitle Bar
+        // Live In-App JARVIS Robot Orb + Speaking/Dictation/Error Subtitle Bar
         val voice = state.jarvisVoiceState
+        val audioSnap = state.audioInputSnapshot
+        val isAudioError = audioSnap.status == AudioInputStatus.ERROR && !audioSnap.errorMessage.isNullOrBlank()
         val showVoiceRibbon = voice.mode == JarvisMode.COMMAND_LISTENING ||
             voice.mode == JarvisMode.SPEAKING ||
             voice.mode == JarvisMode.THINKING ||
+            isAudioError ||
             (voice.mode == JarvisMode.IDLE && voice.liveSubtitle.isNotBlank())
         if (showVoiceRibbon) {
             Row(
@@ -154,7 +158,11 @@ fun AskScreen(
                     .background(TurnedOffColors.SurfaceElevated)
                     .border(
                         1.dp,
-                        if (voice.mode == JarvisMode.SPEAKING) TurnedOffColors.Emerald else TurnedOffColors.Cyan,
+                        when {
+                            isAudioError -> TurnedOffColors.Coral
+                            voice.mode == JarvisMode.SPEAKING -> TurnedOffColors.Emerald
+                            else -> TurnedOffColors.Cyan
+                        },
                         RoundedCornerShape(16.dp)
                     )
                     .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -164,17 +172,26 @@ fun AskScreen(
                 JarvisRobotOrbCompose(mode = voice.mode, size = 48.dp)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = when (voice.mode) {
-                            JarvisMode.SPEAKING -> "JARVIS SPEAKING"
-                            JarvisMode.COMMAND_LISTENING -> if (state.isOfflineVoicePackInstalled) "JARVIS LISTENING (100% OFFLINE)" else "JARVIS LISTENING"
-                            JarvisMode.THINKING -> "JARVIS THINKING"
+                        text = when {
+                            isAudioError -> "MICROPHONE ERROR"
+                            voice.mode == JarvisMode.SPEAKING -> "JARVIS SPEAKING"
+                            voice.mode == JarvisMode.COMMAND_LISTENING -> if (state.isOfflineVoicePackInstalled) "JARVIS LISTENING (100% OFFLINE)" else "JARVIS LISTENING"
+                            voice.mode == JarvisMode.THINKING -> "JARVIS THINKING"
                             else -> "JARVIS VOICE"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (voice.mode == JarvisMode.SPEAKING) TurnedOffColors.Emerald else TurnedOffColors.Cyan
+                        color = when {
+                            isAudioError -> TurnedOffColors.Coral
+                            voice.mode == JarvisMode.SPEAKING -> TurnedOffColors.Emerald
+                            else -> TurnedOffColors.Cyan
+                        }
                     )
                     Text(
-                        text = voice.liveSubtitle.ifBlank { "Processing..." },
+                        text = if (isAudioError) {
+                            audioSnap.errorMessage ?: "Microphone error."
+                        } else {
+                            voice.liveSubtitle.ifBlank { "Processing..." }
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = TurnedOffColors.TextPrimary,
                         maxLines = 4,

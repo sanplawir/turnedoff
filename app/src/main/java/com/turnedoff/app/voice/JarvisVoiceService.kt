@@ -30,6 +30,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 /**
@@ -57,16 +58,24 @@ class JarvisVoiceService : Service() {
     private var usingNeural = false
     private var usingVosk = false
     private var isPopupSummoned = false
+    private var hasDisplayedFinalOutcome = false
+    private var pendingDismissReason = "POST_ANSWER_TIMEOUT"
     private var latestPartialText = ""
     private var activeQuestionJob: Job? = null
 
     private val hideOverlayRunnable = Runnable {
-        if (currentMode == JarvisMode.WAKE_LISTENING || currentMode == JarvisMode.IDLE) {
+        if ((currentMode == JarvisMode.WAKE_LISTENING || currentMode == JarvisMode.IDLE) && hasDisplayedFinalOutcome) {
+            JarvisLog.d("UI_DISMISS", "Auto-dismissing popup reason=$pendingDismissReason mode=$currentMode isBackground=$isBackgroundMode")
             isPopupSummoned = false
-            overlayManager?.hide()
-            if (!isBackgroundMode) {
-                stopServiceCleanly()
+            val hidden = overlayManager?.hide(reason = pendingDismissReason, force = false) ?: true
+            if (hidden && !isBackgroundMode) {
+                stopServiceCleanly(reason = pendingDismissReason)
             }
+        } else {
+            JarvisLog.w(
+                "UI_DISMISS",
+                "Skipped hideOverlayRunnable (mode=$currentMode, hasDisplayedFinalOutcome=$hasDisplayedFinalOutcome)"
+            )
         }
     }
 
@@ -126,18 +135,22 @@ class JarvisVoiceService : Service() {
                 if (isDestroyed) return@post
                 val resolved = finalText.trim().ifBlank { latestPartialText.trim() }
                 latestPartialText = ""
+                JarvisLog.d("TRANSCRIPT", "Offline ASR final transcript=\"$resolved\"")
                 if (resolved.isNotBlank()) {
                     handleUserSpokenQuestion(resolved)
                 } else {
-                    val msg = "Didn't catch that. Tap Ask or the robot to speak again."
+                    val msg = "I didn't hear a clear transcript. Tap Ask or the robot to speak again."
+                    JarvisLog.w("TRANSCRIPT", "Empty final transcript from offline ASR; showing visible error instead of closing")
                     currentMode = if (isBackgroundMode) JarvisMode.WAKE_LISTENING else JarvisMode.IDLE
+                    hasDisplayedFinalOutcome = true
+                    pendingDismissReason = "POST_ERROR_TIMEOUT"
                     JarvisStateBus.update { it.copy(mode = currentMode, liveSubtitle = msg) }
-                    overlayManager?.show(currentMode, msg)
+                    overlayManager?.show(currentMode, msg, isFinalOutcome = true)
                     if (isBackgroundMode) {
                         transitionToWakeStandby(keepOverlayVisible = true)
                     }
                     mainHandler.removeCallbacks(hideOverlayRunnable)
-                    mainHandler.postDelayed(hideOverlayRunnable, 9000L)
+                    mainHandler.postDelayed(hideOverlayRunnable, 10_000L)
                 }
             }
         }
@@ -145,21 +158,66 @@ class JarvisVoiceService : Service() {
         override fun onEngineError(message: String) {
             mainHandler.post {
                 if (isDestroyed) return@post
+                JarvisLog.e("MIC_START", "Offline ASR engine error: $message")
+                currentMode = JarvisMode.IDLE
+                hasDisplayedFinalOutcome = true
+                pendingDismissReason = "POST_ERROR_TIMEOUT"
                 JarvisStateBus.update {
                     it.copy(
+                        mode = JarvisMode.IDLE,
                         statusNote = message,
                         liveSubtitle = message,
                         engineStatus = message
                     )
                 }
-                overlayManager?.show(JarvisMode.IDLE, message)
+                overlayManager?.show(JarvisMode.IDLE, message, isFinalOutcome = true)
+                mainHandler.removeCallbacks(hideOverlayRunnable)
+                mainHandler.postDelayed(hideOverlayRunnable, 12_000L)
             }
         }
     }
 
-    override fun onCreate() {
+        override fun onCreate() {
         super.onCreate()
         ensureChannel()
+        val app = application as? TurnedOffApp
+        app?.neuralVoiceEngine?.setSpeakerVerificationGate(
+            gate = { samples16k, stage ->
+                val s = app.preferences.settings.value
+                if (!s.voiceprintEnabled || !app.speakerVerificationEngine.isOwnerEnrolled()) {
+                    true
+                } else {
+                    val sens = VoiceprintSensitivity.fromName(s.voiceprintSensitivity)
+                    app.speakerVerificationEngine.verifyUtterance(samples16k, sens, stage = stage).accepted
+                }
+            },
+            onUnverifiedDropped = {
+                mainHandler.post {
+                    if (!isDestroyed) {
+                        JarvisLog.d("SPEAKER_VERIFY", "Silently dismissing/resetting popup for unverified speaker")
+                        isPopupSummoned = false
+                        hasDisplayedFinalOutcome = false
+                        overlayManager?.hide(reason = "UNVERIFIED_SPEAKER_SILENT_DROP", force = true)
+                        if (isBackgroundMode) {
+                            transitionToWakeStandby(keepOverlayVisible = false)
+                        } else {
+                            stopServiceCleanly(reason = "UNVERIFIED_SPEAKER_SILENT_DROP")
+                        }
+                    }
+                }
+            }
+        )
+        app?.audioInputManager?.registerBackgroundResumeHandler {
+            mainHandler.post {
+                if (!isDestroyed && isBackgroundMode &&
+                    currentMode != JarvisMode.SPEAKING &&
+                    currentMode != JarvisMode.THINKING &&
+                    currentMode != JarvisMode.COMMAND_LISTENING
+                ) {
+                    transitionToWakeStandby(keepOverlayVisible = false)
+                }
+            }
+        }
         overlayManager = JarvisOverlayManager(
             context = this,
             onOrbTap = {
@@ -184,22 +242,28 @@ class JarvisVoiceService : Service() {
                 }
             },
             onDismissTap = {
+                JarvisLog.d("UI_DISMISS", "User tapped close button (✕) on popup")
                 mainHandler.removeCallbacks(hideOverlayRunnable)
                 activeQuestionJob?.cancel()
                 speaker?.stop()
                 isPopupSummoned = false
-                overlayManager?.hide()
+                hasDisplayedFinalOutcome = false
+                overlayManager?.hide(reason = "USER_CLOSE", force = true)
                 if (isBackgroundMode) {
                     transitionToWakeStandby(keepOverlayVisible = false)
                 } else {
-                    stopServiceCleanly()
+                    stopServiceCleanly(reason = "USER_CLOSE")
                 }
             },
             onOpenAppTap = {
                 val openIntent = Intent(this, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 }
-                runCatching { startActivity(openIntent) }
+                try {
+                    startActivity(openIntent)
+                } catch (t: Throwable) {
+                    JarvisLog.e("UI_OVERLAY", "Failed to open MainActivity from overlay", t)
+                }
             }
         )
 
@@ -222,15 +286,16 @@ class JarvisVoiceService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: ACTION_START_BACKGROUND
+        JarvisLog.d("SERVICE", "onStartCommand action=$action currentMode=$currentMode isPopupSummoned=$isPopupSummoned isBg=$isBackgroundMode")
 
         if (action == ACTION_STOP_BACKGROUND) {
             (application as? TurnedOffApp)?.preferences?.setJarvisBackgroundEnabled(false)
-            stopServiceCleanly()
+            stopServiceCleanly(reason = "USER_STOP_BACKGROUND")
             return START_NOT_STICKY
         }
 
         if (action == ACTION_PAUSE_FOR_INAPP) {
-            // Stop ONLY system SpeechRecognizer; do NOT kill shared Neural/Vosk engines if In-App owns them!
+            JarvisLog.d("MIC_START", "Pausing background voice service for in-app Conversation mic")
             stopSystemSpeechRecognitionInternal()
             if (!inAppMicOwnsEngine.get()) {
                 val app = application as? TurnedOffApp
@@ -242,7 +307,8 @@ class JarvisVoiceService : Service() {
 
         if (action == ACTION_RESUME_AFTER_INAPP) {
             inAppMicOwnsEngine.set(false)
-            if (isBackgroundMode && currentMode != JarvisMode.SPEAKING && currentMode != JarvisMode.THINKING) {
+            if (isBackgroundMode && currentMode != JarvisMode.SPEAKING && currentMode != JarvisMode.THINKING && currentMode != JarvisMode.COMMAND_LISTENING) {
+                JarvisLog.d("MIC_START", "Resuming background wake standby after in-app mic finished")
                 transitionToWakeStandby(keepOverlayVisible = false)
             }
             return START_NOT_STICKY
@@ -254,6 +320,7 @@ class JarvisVoiceService : Service() {
         ) == PackageManager.PERMISSION_GRANTED
 
         if (!hasMic) {
+            JarvisLog.e("MIC_START", "RECORD_AUDIO permission missing; stopping JarvisVoiceService")
             JarvisStateBus.update {
                 it.copy(
                     isBackgroundRunning = false,
@@ -266,11 +333,12 @@ class JarvisVoiceService : Service() {
         }
 
         if (!startForegroundSafe()) {
+            JarvisLog.e("SERVICE", "startForegroundSafe() failed; cannot run microphone foreground service")
             JarvisStateBus.update {
                 it.copy(
                     isBackgroundRunning = false,
                     mode = JarvisMode.IDLE,
-                    statusNote = "Unable to start background microphone service on this device."
+                    statusNote = "Unable to start background microphone service on this device. Disable battery optimization for turnedoff and retry."
                 )
             }
             stopSelf()
@@ -291,6 +359,12 @@ class JarvisVoiceService : Service() {
             else -> {
                 isBackgroundMode = true
                 app?.preferences?.setJarvisBackgroundEnabled(true)
+                // Do NOT clobber an active summoned popup / thinking / speaking session!
+                if (isPopupSummoned && (currentMode == JarvisMode.COMMAND_LISTENING || currentMode == JarvisMode.THINKING || currentMode == JarvisMode.SPEAKING)) {
+                    JarvisLog.d("SERVICE", "Ignoring redundant ACTION_START_BACKGROUND while popup is active in mode=$currentMode")
+                    JarvisStateBus.update { it.copy(isBackgroundRunning = true) }
+                    return START_NOT_STICKY
+                }
                 val readyMsg = when {
                     usingNeural -> "Loading Neural Zipformer2 Wake Engine..."
                     usingVosk -> "Loading 100% Offline Vosk Wake Engine..."
@@ -326,15 +400,32 @@ class JarvisVoiceService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
             true
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            JarvisLog.e("SERVICE", "startForeground(MICROPHONE) threw exception", t)
             false
         }
+    }
+
+    private fun stopRecordersSynchronouslyForPreempt() {
+        val app = application as? TurnedOffApp
+        app?.neuralVoiceEngine?.stop()
+        app?.voskEngine?.stop()
+        mainHandler.post { stopSystemSpeechRecognitionInternal() }
     }
 
     private fun transitionToWakeStandby(keepOverlayVisible: Boolean) {
         if (inAppMicOwnsEngine.get()) return
         currentMode = JarvisMode.WAKE_LISTENING
         val app = application as? TurnedOffApp
+        val acquired = app?.audioInputManager?.acquire(
+            owner = AudioInputOwner.BACKGROUND_WAKE,
+            engineName = "Wake Standby",
+            onPreempted = { stopRecordersSynchronouslyForPreempt() }
+        )
+        if (acquired != null && acquired.isFailure) {
+            JarvisLog.e("MIC_START", "Cannot start background wake standby: ${acquired.exceptionOrNull()?.message}")
+            return
+        }
         val neuralPaths = app?.offlineVoiceModelManager?.getNeuralModelPaths()
         val voskPath = app?.offlineVoiceModelManager?.getVoiceModelPath()
 
@@ -381,14 +472,17 @@ class JarvisVoiceService : Service() {
     }
 
     private fun summonJarvisOverlay(trailingCommand: String) {
+        JarvisLog.d("MIC_START", "Summoning JARVIS popup (trailingCommand=\"$trailingCommand\")")
         mainHandler.removeCallbacks(hideOverlayRunnable)
         activeQuestionJob?.cancel()
         pauseAllRecognition()
         latestPartialText = ""
         isPopupSummoned = true
+        hasDisplayedFinalOutcome = false
+        overlayManager?.markPendingSession()
 
         if (trailingCommand.isNotBlank()) {
-            overlayManager?.show(JarvisMode.THINKING, "Heard: \"$trailingCommand\"")
+            overlayManager?.show(JarvisMode.THINKING, "Heard: \"$trailingCommand\"", isFinalOutcome = false)
             handleUserSpokenQuestion(trailingCommand)
             return
         }
@@ -396,7 +490,7 @@ class JarvisVoiceService : Service() {
         val greeting = "JARVIS online. Listening."
         currentMode = JarvisMode.SPEAKING
         JarvisStateBus.update { it.copy(mode = JarvisMode.SPEAKING, liveSubtitle = greeting) }
-        overlayManager?.show(JarvisMode.SPEAKING, greeting)
+        overlayManager?.show(JarvisMode.SPEAKING, greeting, isFinalOutcome = false)
         speaker?.speak(greeting) {
             if (!isDestroyed) {
                 beginCommandListening()
@@ -405,10 +499,27 @@ class JarvisVoiceService : Service() {
     }
 
     private fun beginCommandListening() {
+        JarvisLog.d("MIC_START", "Starting popup command listening (preferGoogle=${(application as? TurnedOffApp)?.preferences?.settings?.value?.jarvisPreferNeuralVoice == true})")
         mainHandler.removeCallbacks(hideOverlayRunnable)
         latestPartialText = ""
+        hasDisplayedFinalOutcome = false
+        overlayManager?.markPendingSession()
         currentMode = JarvisMode.COMMAND_LISTENING
         val app = application as? TurnedOffApp
+        val acquired = app?.audioInputManager?.acquire(
+            owner = AudioInputOwner.POPUP_COMMAND,
+            engineName = "Popup Dictation",
+            onPreempted = { stopRecordersSynchronouslyForPreempt() }
+        )
+        if (acquired != null && acquired.isFailure) {
+            val err = acquired.exceptionOrNull()?.message ?: "Microphone permission required."
+            currentMode = JarvisMode.IDLE
+            hasDisplayedFinalOutcome = true
+            pendingDismissReason = "POST_ERROR_TIMEOUT"
+            overlayManager?.show(JarvisMode.IDLE, err, isFinalOutcome = true)
+            mainHandler.postDelayed(hideOverlayRunnable, 10_000L)
+            return
+        }
         val neuralPaths = app?.offlineVoiceModelManager?.getNeuralModelPaths()
         val modelPath = app?.offlineVoiceModelManager?.getVoiceModelPath()
         val preferNeuralGoogle = app?.preferences?.settings?.value?.jarvisPreferNeuralVoice == true
@@ -502,10 +613,13 @@ class JarvisVoiceService : Service() {
 
     private fun handleUserSpokenQuestion(rawQuestion: String) {
         val question = SpokenTextNormalizer.normalize(rawQuestion).ifBlank { rawQuestion.trim() }
+        JarvisLog.d("TRANSCRIPT", "Popup handling spoken input raw=\"$rawQuestion\" normalized=\"$question\" summoned=$isPopupSummoned")
         mainHandler.removeCallbacks(hideOverlayRunnable)
         activeQuestionJob?.cancel()
         pauseAllRecognition()
         currentMode = JarvisMode.THINKING
+        hasDisplayedFinalOutcome = false
+        overlayManager?.markPendingSession()
         val summonedActive = isPopupSummoned
         JarvisStateBus.update {
             it.copy(
@@ -514,46 +628,69 @@ class JarvisVoiceService : Service() {
                 liveSubtitle = "Thinking: \"$question\""
             )
         }
-        overlayManager?.show(JarvisMode.THINKING, "Thinking: \"$question\"")
+        overlayManager?.show(JarvisMode.THINKING, "Thinking: \"$question\"", isFinalOutcome = false)
 
         activeQuestionJob = serviceScope.launch {
             try {
                 val app = application as? TurnedOffApp
                 if (app == null) {
-                    speakAnswerAndFinish("I could not access local storage right now.", "I could not access local storage right now.")
+                    val err = "I heard \"$question\" but couldn't access app storage right now."
+                    JarvisLog.e("ACTION_RESULT", err)
+                    speakAnswerAndFinish(err, err, keepVisibleMs = 12_000L, dismissReason = "POST_ERROR_TIMEOUT")
                     return@launch
                 }
 
-                val outcome = runCatching {
+                val outcome = withTimeoutOrNull(POPUP_DISPATCH_TIMEOUT_MS) {
                     app.intentDispatcher.dispatch(
                         rawInput = question,
                         allowDeviceControlRouting = summonedActive
                     )
-                }.getOrNull()
-
-                if (outcome != null) {
-                    val holdMs = if (outcome.isDeviceCommand) {
-                        if (outcome.commandExecuted) 6500L else 12000L
-                    } else {
-                        15000L
-                    }
-                    speakAnswerAndFinish(
-                        displayAnswer = outcome.displayAnswer,
-                        spokenText = outcome.spokenText,
-                        keepVisibleMs = holdMs
-                    )
-                } else {
-                    speakAnswerAndFinish(
-                        "Sorry, I ran into an issue answering that. Tap Ask to try again.",
-                        "Sorry, I ran into an issue answering that. Tap Ask to try again."
-                    )
                 }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
+
+                if (outcome == null) {
+                    val timeoutMsg = "I couldn't generate an answer for \"$question\" (timed out after ${POPUP_DISPATCH_TIMEOUT_MS / 1000}s)."
+                    JarvisLog.e("ACTION_RESULT", timeoutMsg)
+                    speakAnswerAndFinish(
+                        displayAnswer = timeoutMsg,
+                        spokenText = "I couldn't generate an answer because the request timed out.",
+                        keepVisibleMs = 12_000L,
+                        dismissReason = "POST_ERROR_TIMEOUT"
+                    )
+                    return@launch
+                }
+
+                val finalText = outcome.displayAnswer.trim().ifBlank {
+                    "I couldn't generate an answer for \"$question\"."
+                }
+                val finalSpoken = outcome.spokenText.trim().ifBlank { finalText }
+                JarvisLog.d(
+                    "ACTION_RESULT",
+                    "Popup outcome engine=${outcome.engineUsed} isCmd=${outcome.isDeviceCommand} executed=${outcome.commandExecuted} len=${finalText.length}"
+                )
+                val holdMs = if (outcome.isDeviceCommand) {
+                    if (outcome.commandExecuted) 7500L else 12_000L
+                } else {
+                    15_000L
+                }
+                val reason = if (outcome.isDeviceCommand && !outcome.commandExecuted) "POST_ERROR_TIMEOUT" else "POST_ANSWER_TIMEOUT"
                 speakAnswerAndFinish(
-                    "Sorry, I hit a temporary hiccup. Tap Ask to try again.",
-                    "Sorry, I hit a temporary hiccup. Tap Ask to try again."
+                    displayAnswer = finalText,
+                    spokenText = finalSpoken,
+                    keepVisibleMs = holdMs,
+                    dismissReason = reason
+                )
+            } catch (ce: CancellationException) {
+                JarvisLog.d("ACTION_RESULT", "Popup question job cancelled for \"$question\"")
+                throw ce
+            } catch (t: Throwable) {
+                val reason = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                val errMsg = "I heard \"$question\" but couldn't finish because $reason."
+                JarvisLog.e("ACTION_RESULT", "Popup pipeline threw exception: $errMsg", t)
+                speakAnswerAndFinish(
+                    displayAnswer = errMsg,
+                    spokenText = errMsg,
+                    keepVisibleMs = 12_000L,
+                    dismissReason = "POST_ERROR_TIMEOUT"
                 )
             }
         }
@@ -562,29 +699,32 @@ class JarvisVoiceService : Service() {
     private fun speakAnswerAndFinish(
         displayAnswer: String,
         spokenText: String,
-        keepVisibleMs: Long = 15000L
+        keepVisibleMs: Long = 15_000L,
+        dismissReason: String = "POST_ANSWER_TIMEOUT"
     ) {
         mainHandler.removeCallbacks(hideOverlayRunnable)
         currentMode = JarvisMode.SPEAKING
+        hasDisplayedFinalOutcome = true
+        pendingDismissReason = dismissReason
         pauseAllRecognition()
         val initialCaption = displayAnswer.replace("\n", " ").take(240)
         JarvisStateBus.update { it.copy(mode = JarvisMode.SPEAKING, liveSubtitle = initialCaption) }
-        overlayManager?.show(JarvisMode.SPEAKING, initialCaption)
+        overlayManager?.show(JarvisMode.SPEAKING, initialCaption, isFinalOutcome = true)
 
         speaker?.speak(spokenText) {
             if (isDestroyed) return@speak
             val postAnswerDisplay = displayAnswer.replace("\n", " ").take(260)
             if (isBackgroundMode) {
                 transitionToWakeStandby(keepOverlayVisible = true)
-                overlayManager?.show(JarvisMode.WAKE_LISTENING, postAnswerDisplay)
+                overlayManager?.show(JarvisMode.WAKE_LISTENING, postAnswerDisplay, isFinalOutcome = true)
                 mainHandler.removeCallbacks(hideOverlayRunnable)
                 mainHandler.postDelayed(hideOverlayRunnable, keepVisibleMs)
             } else {
                 currentMode = JarvisMode.IDLE
                 JarvisStateBus.update { it.copy(mode = JarvisMode.IDLE, liveSubtitle = postAnswerDisplay) }
-                overlayManager?.show(JarvisMode.IDLE, postAnswerDisplay)
+                overlayManager?.show(JarvisMode.IDLE, postAnswerDisplay, isFinalOutcome = true)
                 mainHandler.removeCallbacks(hideOverlayRunnable)
-                mainHandler.postDelayed(hideOverlayRunnable, keepVisibleMs.coerceAtLeast(12000L))
+                mainHandler.postDelayed(hideOverlayRunnable, keepVisibleMs.coerceAtLeast(12_000L))
             }
         }
     }
@@ -711,20 +851,29 @@ class JarvisVoiceService : Service() {
                     } else if (currentMode == JarvisMode.COMMAND_LISTENING) {
                         val resolved = best.ifBlank { latestPartialText.trim() }
                         latestPartialText = ""
+                        JarvisLog.d("TRANSCRIPT", "System SpeechRecognizer final=\"$resolved\"")
                         if (resolved.isNotBlank()) {
                             handleUserSpokenQuestion(resolved)
                         } else {
-                            overlayManager?.show(JarvisMode.IDLE, "Didn't catch that. Tap Ask to try again.")
+                            val msg = "I didn't catch any speech. Tap Ask to try again."
+                            hasDisplayedFinalOutcome = true
+                            pendingDismissReason = "POST_ERROR_TIMEOUT"
+                            currentMode = JarvisMode.IDLE
+                            overlayManager?.show(JarvisMode.IDLE, msg, isFinalOutcome = true)
                             if (isBackgroundMode) transitionToWakeStandby(keepOverlayVisible = true)
-                            mainHandler.postDelayed(hideOverlayRunnable, 8000L)
+                            mainHandler.postDelayed(hideOverlayRunnable, 9000L)
                         }
                     }
                 }
 
                 override fun onError(error: Int) {
                     if (isDestroyed) return
+                    JarvisLog.e("MIC_START", "System SpeechRecognizer onError code=$error mode=$currentMode")
                     if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                        stopServiceCleanly()
+                        val permMsg = "Microphone permission was revoked. Re-grant RECORD_AUDIO in Settings."
+                        hasDisplayedFinalOutcome = true
+                        overlayManager?.show(JarvisMode.IDLE, permMsg, isFinalOutcome = true)
+                        stopServiceCleanly(reason = "MIC_PERMISSION_REVOKED")
                         return
                     }
 
@@ -762,16 +911,19 @@ class JarvisVoiceService : Service() {
                         scheduleSystemListenRestart(if (offlineError) 2500L else 500L)
                     } else if (currentMode == JarvisMode.COMMAND_LISTENING) {
                         val msg = if (offlineError) {
-                            "Install the 41 MB Offline Voice Pack in the JARVIS tab for 100% offline popup voice!"
+                            "Speech service is offline (error $error). Install the Neural Voice Pack in the JARVIS tab for offline voice."
                         } else {
-                            "Didn't hear a question. Tap Ask to speak again."
+                            "Didn't hear a question (speech error $error). Tap Ask to speak again."
                         }
+                        currentMode = JarvisMode.IDLE
+                        hasDisplayedFinalOutcome = true
+                        pendingDismissReason = "POST_ERROR_TIMEOUT"
                         JarvisStateBus.update { it.copy(mode = JarvisMode.IDLE, liveSubtitle = msg) }
-                        overlayManager?.show(JarvisMode.IDLE, msg)
+                        overlayManager?.show(JarvisMode.IDLE, msg, isFinalOutcome = true)
                         if (isBackgroundMode) {
                             transitionToWakeStandby(keepOverlayVisible = true)
                         }
-                        mainHandler.postDelayed(hideOverlayRunnable, 9000L)
+                        mainHandler.postDelayed(hideOverlayRunnable, 10_000L)
                     }
                 }
             })
@@ -791,36 +943,51 @@ class JarvisVoiceService : Service() {
 
             systemRecognizer = recognizer
             recognizer.startListening(intent)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            JarvisLog.e("MIC_START", "System SpeechRecognizer startListening threw exception", t)
             if (allowVoskFallback && voskModelPath != null && currentMode == JarvisMode.COMMAND_LISTENING) {
                 startVoskDictationFallback(voskModelPath)
             } else if (isBackgroundMode && currentMode == JarvisMode.WAKE_LISTENING) {
                 scheduleSystemListenRestart(1800L)
+            } else if (currentMode == JarvisMode.COMMAND_LISTENING) {
+                val err = "Couldn't start speech recognition (${t.message ?: t.javaClass.simpleName})."
+                currentMode = JarvisMode.IDLE
+                hasDisplayedFinalOutcome = true
+                pendingDismissReason = "POST_ERROR_TIMEOUT"
+                overlayManager?.show(JarvisMode.IDLE, err, isFinalOutcome = true)
+                mainHandler.postDelayed(hideOverlayRunnable, 10_000L)
             }
         }
     }
 
     private fun stopSystemSpeechRecognitionInternal() {
         mainHandler.removeCallbacks(restartSystemListenRunnable)
-        runCatching {
+        try {
             systemRecognizer?.cancel()
             systemRecognizer?.destroy()
+        } catch (t: Throwable) {
+            JarvisLog.e("MIC_START", "Error destroying system SpeechRecognizer", t)
         }
         systemRecognizer = null
     }
 
-    private fun stopServiceCleanly() {
+    private fun stopServiceCleanly(reason: String = "STOP_SERVICE") {
+        JarvisLog.d("UI_DISMISS", "stopServiceCleanly reason=$reason")
         isBackgroundMode = false
         currentMode = JarvisMode.IDLE
+        hasDisplayedFinalOutcome = false
         mainHandler.removeCallbacksAndMessages(null)
+        val app = application as? TurnedOffApp
+        app?.audioInputManager?.release(AudioInputOwner.BACKGROUND_WAKE, resumeBackground = false)
+        app?.audioInputManager?.release(AudioInputOwner.POPUP_COMMAND, resumeBackground = false)
+        app?.audioInputManager?.registerBackgroundResumeHandler(null)
         if (!inAppMicOwnsEngine.get()) {
-            val app = application as? TurnedOffApp
             app?.neuralVoiceEngine?.stop()
             app?.voskEngine?.stop()
         }
         stopSystemSpeechRecognitionInternal()
         speaker?.stop()
-        overlayManager?.hide()
+        overlayManager?.hide(reason = reason, force = true)
         JarvisStateBus.update {
             it.copy(
                 isBackgroundRunning = false,
@@ -831,21 +998,39 @@ class JarvisVoiceService : Service() {
                 isOverlayShowing = false
             )
         }
-        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (t: Throwable) {
+            JarvisLog.e("SERVICE", "stopForeground threw exception", t)
+        }
         stopSelf()
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        JarvisLog.w("SERVICE", "onTaskRemoved called (isBackgroundMode=$isBackgroundMode currentMode=$currentMode)")
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        JarvisLog.w("SERVICE", "onTrimMemory level=$level currentMode=$currentMode")
+        super.onTrimMemory(level)
+    }
+
     override fun onDestroy() {
+        JarvisLog.d("UI_DISMISS", "JarvisVoiceService.onDestroy called (currentMode=$currentMode)")
         isDestroyed = true
         mainHandler.removeCallbacksAndMessages(null)
+        val app = application as? TurnedOffApp
+        app?.audioInputManager?.release(AudioInputOwner.BACKGROUND_WAKE, resumeBackground = false)
+        app?.audioInputManager?.release(AudioInputOwner.POPUP_COMMAND, resumeBackground = false)
+        app?.audioInputManager?.registerBackgroundResumeHandler(null)
         if (!inAppMicOwnsEngine.get()) {
-            val app = application as? TurnedOffApp
             app?.neuralVoiceEngine?.stop()
             app?.voskEngine?.stop()
         }
         stopSystemSpeechRecognitionInternal()
         speaker?.shutdown()
-        overlayManager?.hide()
+        overlayManager?.hide(reason = "SERVICE_DESTROY", force = true)
         serviceScope.cancel()
         JarvisStateBus.update {
             it.copy(
@@ -925,6 +1110,7 @@ class JarvisVoiceService : Service() {
     companion object {
         private const val CHANNEL_ID = "turnedoff_jarvis_voice"
         private const val NOTIFICATION_ID = 3010
+        private const val POPUP_DISPATCH_TIMEOUT_MS = 32_000L
 
         const val ACTION_START_BACKGROUND = "com.turnedoff.app.action.START_JARVIS_BG"
         const val ACTION_STOP_BACKGROUND = "com.turnedoff.app.action.STOP_JARVIS_BG"

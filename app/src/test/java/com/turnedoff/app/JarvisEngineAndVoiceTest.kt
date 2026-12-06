@@ -381,7 +381,7 @@ class JarvisEngineAndVoiceTest {
             JarvisDeviceCommandExecutor.parseCommand("search offline ai android on google")
         )
         assertEquals(
-            DeviceCommand.SearchSpotify("bohemian rhapsody"),
+            DeviceCommand.PlayMusic(song = "bohemian rhapsody", artist = null, appHint = "spotify"),
             JarvisDeviceCommandExecutor.parseCommand("play bohemian rhapsody on spotify")
         )
         assertEquals(

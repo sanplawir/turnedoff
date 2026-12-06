@@ -20,6 +20,8 @@ import java.util.Locale
 sealed class DeviceCommand {
     data class OpenApp(val appQuery: String) : DeviceCommand()
     data class AppTask(val appQuery: String?, val steps: List<AppStep>) : DeviceCommand()
+    data class PlayMusic(val song: String, val artist: String? = null, val appHint: String? = null) : DeviceCommand()
+    data class DialCall(val target: String, val isPhoneNumber: Boolean) : DeviceCommand()
     data class SearchYouTube(val query: String) : DeviceCommand()
     data class SearchGoogle(val query: String) : DeviceCommand()
     data class SearchSpotify(val query: String) : DeviceCommand()
@@ -71,6 +73,8 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
         }
 
         return when (command) {
+            is DeviceCommand.PlayMusic -> executePlayMusic(command)
+            is DeviceCommand.DialCall -> executeDialCall(command)
             is DeviceCommand.SearchYouTube -> executeYouTubeSearch(command.query)
             is DeviceCommand.SearchGoogle -> executeGoogleSearch(command.query)
             is DeviceCommand.SearchSpotify -> executeSpotifySearch(command.query)
@@ -84,6 +88,157 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             is DeviceCommand.OpenApp -> executeOpenApp(command.appQuery)
             is DeviceCommand.AppTask -> {
                 val msg = "Use AppAutomationEngine for cross-app UI tasks."
+                DeviceCommandResult(executed = false, displayMessage = msg, spokenMessage = msg)
+            }
+        }
+    }
+
+    internal fun buildPlayMusicIntents(cmd: DeviceCommand.PlayMusic): List<Pair<String, Intent>> {
+        val song = cmd.song.trim()
+        val artist = cmd.artist?.trim().orEmpty()
+        val fullQuery = if (artist.isNotEmpty()) "$song by $artist" else song
+        val searchQuery = if (artist.isNotEmpty()) "$song $artist" else song
+        val encoded = URLEncoder.encode(searchQuery, "UTF-8")
+
+        fun mediaSearchIntent(targetPkg: String?): Intent =
+            Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                if (!targetPkg.isNullOrBlank()) setPackage(targetPkg)
+                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Media.ENTRY_CONTENT_TYPE)
+                putExtra(android.app.SearchManager.QUERY, searchQuery)
+                putExtra(MediaStore.EXTRA_MEDIA_TITLE, song)
+                if (artist.isNotEmpty()) {
+                    putExtra(MediaStore.EXTRA_MEDIA_ARTIST, artist)
+                }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+
+        val orderedPackages = when (cmd.appHint?.lowercase(Locale.US)) {
+            "spotify" -> listOf(PKG_SPOTIFY)
+            "youtube music" -> listOf(PKG_YOUTUBE_MUSIC)
+            "apple music" -> listOf(PKG_APPLE_MUSIC)
+            "amazon music" -> listOf(PKG_AMAZON_MUSIC)
+            else -> listOf(PKG_SPOTIFY, PKG_YOUTUBE_MUSIC, PKG_APPLE_MUSIC, PKG_AMAZON_MUSIC, PKG_SAMSUNG_MUSIC)
+        }
+
+        val candidates = mutableListOf<Pair<String, Intent>>()
+
+        // 1. Targeted MEDIA_PLAY_FROM_SEARCH for preferred/installed music apps
+        for (pkg in orderedPackages) {
+            candidates += "MEDIA_PLAY_FROM_SEARCH($pkg)" to mediaSearchIntent(pkg)
+        }
+
+        // 2. Untargeted MEDIA_PLAY_FROM_SEARCH (device default music player)
+        if (cmd.appHint == null || cmd.appHint == "music") {
+            candidates += "MEDIA_PLAY_FROM_SEARCH(default)" to mediaSearchIntent(null)
+        }
+
+        // 3. Deep-link fallbacks: spotify:search:... and YouTube Music search URL
+        val preferYtMusic = cmd.appHint == "youtube music"
+        val spotifyDeepLink = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(searchQuery)}")).apply {
+            setPackage(PKG_SPOTIFY)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ytMusicAppLink = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/search?q=$encoded")).apply {
+            setPackage(PKG_YOUTUBE_MUSIC)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ytMusicWebLink = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/search?q=$encoded")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val spotifyWebLink = Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/search/$encoded")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        if (preferYtMusic) {
+            candidates += "DEEP_LINK(yt_music_app:$fullQuery)" to ytMusicAppLink
+            candidates += "DEEP_LINK(yt_music_web:$fullQuery)" to ytMusicWebLink
+            candidates += "DEEP_LINK(spotify_uri:$fullQuery)" to spotifyDeepLink
+        } else {
+            candidates += "DEEP_LINK(spotify_uri:$fullQuery)" to spotifyDeepLink
+            candidates += "DEEP_LINK(yt_music_app:$fullQuery)" to ytMusicAppLink
+            candidates += "DEEP_LINK(yt_music_web:$fullQuery)" to ytMusicWebLink
+            candidates += "DEEP_LINK(spotify_web:$fullQuery)" to spotifyWebLink
+        }
+
+        return candidates
+    }
+
+    private fun resolveActivitySafe(intent: Intent): android.content.pm.ResolveInfo? {
+        val pm = context.packageManager
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.resolveActivity(intent, 0)
+            }
+        } catch (t: Throwable) {
+            JarvisLog.e("ACTION_CHOSEN", "resolveActivity threw for action=${intent.action} pkg=${intent.`package`}", t)
+            null
+        }
+    }
+
+    private fun executePlayMusic(cmd: DeviceCommand.PlayMusic): DeviceCommandResult {
+        val label = if (!cmd.artist.isNullOrBlank()) "\"${cmd.song}\" by ${cmd.artist}" else "\"${cmd.song}\""
+        val candidates = buildPlayMusicIntents(cmd)
+
+        for ((desc, intent) in candidates) {
+            val resolved = resolveActivitySafe(intent)
+            val resolvedPkg = resolved?.activityInfo?.packageName
+            JarvisLog.d(
+                "ACTION_CHOSEN",
+                "PlayMusic candidate=$desc action=${intent.action} data=${intent.data} resolved=${resolved != null} targetPkg=$resolvedPkg"
+            )
+            if (resolved == null) continue
+
+            try {
+                context.startActivity(intent)
+                val appLabel = resolvedPkg?.let { resolveAppLabel(it) } ?: resolvedPkg ?: "Music"
+                val msg = if (desc.startsWith("MEDIA_PLAY_FROM_SEARCH")) {
+                    "Playing $label on $appLabel."
+                } else {
+                    "Opening $label in $appLabel."
+                }
+                JarvisLog.d("ACTION_RESULT", "PlayMusic launched via $desc -> $resolvedPkg")
+                return DeviceCommandResult(executed = true, displayMessage = msg, spokenMessage = msg)
+            } catch (t: Throwable) {
+                JarvisLog.e("ACTION_RESULT", "PlayMusic candidate=$desc failed to startActivity", t)
+            }
+        }
+
+        val errMsg = "I heard \"play $label\" but couldn't start music playback because no installed music app or browser resolved the media intent."
+        JarvisLog.e("ACTION_RESULT", errMsg)
+        return DeviceCommandResult(executed = false, displayMessage = errMsg, spokenMessage = errMsg)
+    }
+
+    private fun executeDialCall(cmd: DeviceCommand.DialCall): DeviceCommandResult {
+        return if (cmd.isPhoneNumber) {
+            val digits = cmd.target.replace(Regex("[^+0-9*#]"), "")
+            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            JarvisLog.d("ACTION_CHOSEN", "Firing ACTION_DIAL uri=tel:$digits")
+            try {
+                context.startActivity(dialIntent)
+                val msg = "Opening phone dialer for ${cmd.target}."
+                DeviceCommandResult(executed = true, displayMessage = msg, spokenMessage = msg)
+            } catch (t: Throwable) {
+                JarvisLog.e("ACTION_RESULT", "ACTION_DIAL failed for ${cmd.target}", t)
+                val msg = "I heard \"call ${cmd.target}\" but couldn't open the dialer because ${t.message ?: t.javaClass.simpleName}."
+                DeviceCommandResult(executed = false, displayMessage = msg, spokenMessage = msg)
+            }
+        } else {
+            val contactSearch = Intent(Intent.ACTION_DIAL).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            JarvisLog.d("ACTION_CHOSEN", "Firing ACTION_DIAL for contact name=\"${cmd.target}\"")
+            try {
+                context.startActivity(contactSearch)
+                val msg = "Opening Phone app so you can call ${cmd.target}."
+                DeviceCommandResult(executed = true, displayMessage = msg, spokenMessage = msg)
+            } catch (t: Throwable) {
+                JarvisLog.e("ACTION_RESULT", "Opening Phone app failed for ${cmd.target}", t)
+                val msg = "I heard \"call ${cmd.target}\" but couldn't open the Phone app because ${t.message ?: t.javaClass.simpleName}."
                 DeviceCommandResult(executed = false, displayMessage = msg, spokenMessage = msg)
             }
         }
@@ -372,6 +527,12 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
     }
 
     companion object {
+        const val PKG_SPOTIFY = "com.spotify.music"
+        const val PKG_YOUTUBE_MUSIC = "com.google.android.apps.youtube.music"
+        const val PKG_APPLE_MUSIC = "com.apple.android.music"
+        const val PKG_AMAZON_MUSIC = "com.amazon.mp3"
+        const val PKG_SAMSUNG_MUSIC = "com.sec.android.app.music"
+
         private val KNOWN_APP_PACKAGES = mapOf(
             "youtube" to "com.google.android.youtube",
             "yt" to "com.google.android.youtube",
@@ -443,11 +604,23 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             RegexOption.IGNORE_CASE
         )
         private val googleSearchRegex2 = Regex(
-            "^google\\s+(.+)$",
+            "^(?:google|search\\s+google\\s+for|search\\s+the\\s+web\\s+for|web\\s+search\\s+for)\\s+(.+)$",
+            RegexOption.IGNORE_CASE
+        )
+        private val playSongByArtistRegex = Regex(
+            "^(?:play|put\\s+on|listen\\s+to)\\s+(?:the\\s+song\\s+|song\\s+|track\\s+)?(.+?)\\s+by\\s+(.+?)(?:\\s+(?:on|in)\\s+(?:the\\s+)?(spotify|youtube\\s+music|yt\\s+music|apple\\s+music|amazon\\s+music|music(?:\\s+app)?))?$",
+            RegexOption.IGNORE_CASE
+        )
+        private val playSongInMusicAppRegex = Regex(
+            "^(?:play|put\\s+on|listen\\s+to)\\s+(?:the\\s+song\\s+|song\\s+|track\\s+)?(.+?)\\s+(?:on|in)\\s+(?:the\\s+)?(spotify|youtube\\s+music|yt\\s+music|apple\\s+music|amazon\\s+music|music(?:\\s+app)?)$",
             RegexOption.IGNORE_CASE
         )
         private val spotifySearchRegex = Regex(
-            "^(?:search|play|find|put\\s+on)\\s+(?:for\\s+)?(.+?)\\s+(?:on|in)\\s+spotify\\b.*$",
+            "^(?:search|find)\\s+(?:for\\s+)?(.+?)\\s+(?:on|in)\\s+spotify\\b.*$",
+            RegexOption.IGNORE_CASE
+        )
+        private val callCommandRegex = Regex(
+            "^(?:call|dial|phone|ring)\\s+(.+)$",
             RegexOption.IGNORE_CASE
         )
         private val mapsSearchRegex = Regex(
@@ -544,7 +717,26 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
                 return null
             }
 
-            // 1. Fast dedicated intent handlers (YouTube/Google/Spotify/Maps)
+            // 1. Music playback ("play <song> by <artist> [in music/spotify/youtube music]") & dedicated search intents
+            playSongByArtistRegex.matchEntire(text)?.let { m ->
+                val song = m.groupValues[1].trim().trim('"', '\'')
+                val artist = m.groupValues[2].trim().trim('"', '\'')
+                val appHint = m.groupValues[3].trim().lowercase(Locale.US).ifBlank { null }
+                if (song.isNotBlank() && artist.isNotBlank()) {
+                    return DeviceCommand.PlayMusic(song = song, artist = artist, appHint = normalizeMusicAppHint(appHint))
+                }
+            }
+            playSongInMusicAppRegex.matchEntire(text)?.let { m ->
+                val song = m.groupValues[1].trim().trim('"', '\'')
+                val appHint = m.groupValues[2].trim().lowercase(Locale.US)
+                if (song.isNotBlank()) {
+                    if (appHint == "spotify" && !lower.contains(" by ")) {
+                        return DeviceCommand.PlayMusic(song = song, artist = null, appHint = "spotify")
+                    }
+                    return DeviceCommand.PlayMusic(song = song, artist = null, appHint = normalizeMusicAppHint(appHint))
+                }
+            }
+
             youtubeSearchRegex1.matchEntire(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }?.let {
                 return DeviceCommand.SearchYouTube(it)
             }
@@ -566,6 +758,16 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             }
             googleSearchRegex2.matchEntire(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }?.let {
                 return DeviceCommand.SearchGoogle(it)
+            }
+
+            // 1b. Call / Dial ("call 911", "call 555-1234", "call Mom")
+            callCommandRegex.matchEntire(text)?.let { m ->
+                val target = m.groupValues[1].trim()
+                val wordCount = target.split(Regex("\\s+")).size
+                val looksLikePhone = Regex("^[+0-9()\\-\\s*#]{3,20}$").matches(target) && target.any { it.isDigit() }
+                if (target.isNotBlank() && (looksLikePhone || wordCount <= 3)) {
+                    return DeviceCommand.DialCall(target = target, isPhoneNumber = looksLikePhone)
+                }
             }
 
             // 2. Flashlight
@@ -608,13 +810,13 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
                         return DeviceCommand.OpenSystemPanel(SystemPanel.BLUETOOTH)
                     }
                 }
-                lower in setOf("open sound settings", "open volume settings", "volume settings") ->
+                lower in setOf("open sound settings", "open volume settings", "volume settings", "sound settings") ->
                     return DeviceCommand.OpenSystemPanel(SystemPanel.SOUND)
-                lower in setOf("open display settings", "open brightness settings") ->
+                lower in setOf("open display settings", "open brightness settings", "display settings", "brightness settings") ->
                     return DeviceCommand.OpenSystemPanel(SystemPanel.DISPLAY)
                 lower in setOf("open battery settings", "battery settings") ->
                     return DeviceCommand.OpenSystemPanel(SystemPanel.BATTERY)
-                lower in setOf("open settings", "launch settings", "open device settings") ->
+                lower in setOf("open settings", "launch settings", "open device settings", "settings") ->
                     return DeviceCommand.OpenSystemPanel(SystemPanel.SETTINGS)
                 lower in setOf("open camera", "launch camera", "take a photo", "take a picture") ->
                     return DeviceCommand.OpenCamera
@@ -622,6 +824,19 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
 
             // 6. Cross-App UI Automation Commands (before generic "open <app>"!)
             parseCrossAppTask(text, lower)?.let { return it }
+
+            // 6b. Generic "play <song>" (when not "play music", not a video/game question, and concise)
+            Regex("^(?:play|put\\s+on)\\s+(?:the\\s+song\\s+|song\\s+)?(.+)$", RegexOption.IGNORE_CASE).matchEntire(text)?.let { m ->
+                val rawSong = m.groupValues[1].trim().trim('"', '\'')
+                val songLower = rawSong.lowercase(Locale.US)
+                if (rawSong.isNotBlank() &&
+                    !songLower.startsWith("a game") &&
+                    !songLower.contains("with me") &&
+                    rawSong.split(Regex("\\s+")).size <= 8
+                ) {
+                    return DeviceCommand.PlayMusic(song = rawSong, artist = null, appHint = null)
+                }
+            }
 
             // 7. Generic "open <app>" / "launch <app>" / "go to <app>"
             openAppRegex.matchEntire(text)?.let { m ->
@@ -635,6 +850,18 @@ class JarvisDeviceCommandExecutor(private val context: Context) {
             }
 
             return null
+        }
+
+        private fun normalizeMusicAppHint(rawHint: String?): String? {
+            if (rawHint.isNullOrBlank()) return null
+            return when (rawHint.trim().lowercase(Locale.US)) {
+                "spotify" -> "spotify"
+                "youtube music", "yt music" -> "youtube music"
+                "apple music" -> "apple music"
+                "amazon music" -> "amazon music"
+                "music", "music app" -> "music"
+                else -> rawHint.trim().lowercase(Locale.US)
+            }
         }
 
         private fun parseCrossAppTask(text: String, lower: String): DeviceCommand.AppTask? {

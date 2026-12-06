@@ -39,16 +39,36 @@ class JarvisOverlayManager(
     private var actionBtnView: TextView? = null
     private var subtitleTextView: TextView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+    @Volatile
     private var isAttached = false
+    @Volatile
+    private var hasDisplayedOutcome = false
 
-    fun canShowOverlay(): Boolean = runCatching {
+    fun canShowOverlay(): Boolean = try {
         Settings.canDrawOverlays(context)
-    }.getOrDefault(false)
+    } catch (t: Throwable) {
+        JarvisLog.e("UI_OVERLAY", "canDrawOverlays check failed", t)
+        false
+    }
+
+    fun isOverlayAttached(): Boolean = isAttached
+
+    fun hasDisplayedFinalOutcome(): Boolean = hasDisplayedOutcome
+
+    fun markPendingSession() {
+        hasDisplayedOutcome = false
+    }
 
     @SuppressLint("ClickableViewAccessibility")
-    fun show(mode: JarvisMode, subtitle: String) {
+    fun show(mode: JarvisMode, subtitle: String, isFinalOutcome: Boolean = false) {
+        if (isFinalOutcome) {
+            hasDisplayedOutcome = true
+        }
         mainHandler.post {
-            if (!canShowOverlay()) return@post
+            if (!canShowOverlay()) {
+                JarvisLog.w("UI_OVERLAY", "Cannot show overlay (mode=$mode): SYSTEM_ALERT_WINDOW permission not granted")
+                return@post
+            }
             if (!isAttached) {
                 createAndAttachOverlay()
             }
@@ -56,7 +76,10 @@ class JarvisOverlayManager(
         }
     }
 
-    fun update(mode: JarvisMode, subtitle: String) {
+    fun update(mode: JarvisMode, subtitle: String, isFinalOutcome: Boolean = false) {
+        if (isFinalOutcome) {
+            hasDisplayedOutcome = true
+        }
         mainHandler.post {
             if (isAttached) {
                 updateInternal(mode, subtitle)
@@ -70,12 +93,26 @@ class JarvisOverlayManager(
         }
     }
 
-    fun hide() {
+    /**
+     * Dismisses the overlay ONLY when [force] is true (explicit user close or service shutdown)
+     * OR a final answer/error was already displayed ([hasDisplayedOutcome]).
+     */
+    fun hide(reason: String = "UNSPECIFIED", force: Boolean = false): Boolean {
+        if (!force && !hasDisplayedOutcome) {
+            JarvisLog.w("UI_DISMISS", "Blocked premature dismiss (reason=$reason) because no final answer or error has been shown yet")
+            return false
+        }
+        JarvisLog.d("UI_DISMISS", "Hiding overlay reason=$reason force=$force hasDisplayedOutcome=$hasDisplayedOutcome attached=$isAttached")
         mainHandler.post {
             if (isAttached && rootLayout != null) {
-                runCatching { windowManager.removeView(rootLayout) }
+                try {
+                    windowManager.removeView(rootLayout)
+                } catch (t: Throwable) {
+                    JarvisLog.e("UI_DISMISS", "windowManager.removeView failed (reason=$reason)", t)
+                }
             }
             isAttached = false
+            hasDisplayedOutcome = false
             rootLayout = null
             orbView = null
             subtitleCard = null
@@ -85,6 +122,7 @@ class JarvisOverlayManager(
             layoutParams = null
             JarvisStateBus.update { it.copy(isOverlayShowing = false) }
         }
+        return true
     }
 
     private fun updateInternal(mode: JarvisMode, subtitle: String) {
@@ -241,7 +279,11 @@ class JarvisOverlayManager(
                         dragged = true
                         params.x = startX + dx
                         params.y = startY + dy
-                        runCatching { windowManager.updateViewLayout(container, params) }
+                        try {
+                            windowManager.updateViewLayout(container, params)
+                        } catch (t: Throwable) {
+                            JarvisLog.e("UI_OVERLAY", "updateViewLayout failed while dragging orb", t)
+                        }
                     }
                     true
                 }
@@ -255,7 +297,7 @@ class JarvisOverlayManager(
             }
         }
 
-        runCatching {
+        try {
             windowManager.addView(container, params)
             rootLayout = container
             orbView = orb
@@ -266,6 +308,15 @@ class JarvisOverlayManager(
             layoutParams = params
             isAttached = true
             JarvisStateBus.update { it.copy(isOverlayShowing = true) }
+            JarvisLog.d("UI_OVERLAY", "Overlay attached to WindowManager successfully")
+        } catch (t: Throwable) {
+            JarvisLog.e("UI_OVERLAY", "Failed to attach floating overlay to WindowManager", t)
+            JarvisStateBus.update {
+                it.copy(
+                    isOverlayShowing = false,
+                    statusNote = "Could not display JARVIS popup: ${t.message ?: t.javaClass.simpleName}"
+                )
+            }
         }
     }
 }

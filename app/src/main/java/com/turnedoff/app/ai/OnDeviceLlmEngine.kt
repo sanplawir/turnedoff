@@ -9,10 +9,13 @@ import com.turnedoff.app.data.Article
 import com.turnedoff.app.data.ChatMessage
 import com.turnedoff.app.data.Citation
 import com.turnedoff.app.data.MessageRole
+import com.turnedoff.app.voice.JarvisLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
 
@@ -26,7 +29,16 @@ import java.util.Locale
  *    - Strict ekv1280 prompt budget (<= 1,550 chars) and output sanitizer to prevent token overflow & role leakage.
  * 3. Honest OfflineSynthesizer fallback when no local LLM is installed yet.
  */
-class OnDeviceLlmEngine(private val context: Context) {
+class OnDeviceLlmEngine(
+    private val context: Context,
+    private val inferenceTimeoutMs: Long = LLM_INFERENCE_TIMEOUT_MS,
+    internal var customInferenceRunner: (suspend (modelPath: String, prompt: String, maxTokens: Int) -> String?)? = null
+) {
+
+    private data class InferenceAttempt(
+        val text: String?,
+        val errorReason: String? = null
+    )
 
     private val mutex = Mutex()
     private var inference: LlmInference? = null
@@ -99,8 +111,8 @@ class OnDeviceLlmEngine(private val context: Context) {
                 )
             }
 
-            val rawGenerated = runInferenceSafe(modelFile!!.absolutePath, prompt, maxTokens)
-            val generated = rawGenerated?.let { sanitizeGeneratedAnswer(it) }
+            val attempt = runInferenceSafe(modelFile!!.absolutePath, prompt, maxTokens)
+            val generated = attempt.text?.let { sanitizeGeneratedAnswer(it) }
                 ?.takeIf { !com.turnedoff.app.voice.JarvisDeviceCommandExecutor.containsOnlyActionGarbage(it) }
 
             if (!generated.isNullOrBlank()) {
@@ -131,6 +143,20 @@ class OnDeviceLlmEngine(private val context: Context) {
                     engineUsed = label,
                     canQueue = showOfflineNote,
                     spokenSummary = cleanForSpeech(generated)
+                )
+            }
+
+            // Local LLM was configured & readable, but timed out, threw an error, or returned empty output.
+            val reason = attempt.errorReason ?: "the local model returned an empty response"
+            JarvisLog.e("ACTION_RESULT", "Local LLM failed to answer query=\"$userQuery\": $reason")
+            if (!hasHighPrecisionVaultHits) {
+                val errMsg = "I couldn't generate an answer ($reason)."
+                return SynthesisResponse(
+                    answer = errMsg,
+                    citations = emptyList(),
+                    engineUsed = "JARVIS · LLM Error",
+                    canQueue = !isOnline && looksLikeRealtime,
+                    spokenSummary = errMsg
                 )
             }
         }
@@ -190,7 +216,8 @@ class OnDeviceLlmEngine(private val context: Context) {
             appendLine()
             append("User request: ${userQuery.trim()}")
         }
-        val raw = runInferenceSafe(modelFile.absolutePath, prompt, 96) ?: return null
+        val attempt = runInferenceSafe(modelFile.absolutePath, prompt, 96, timeoutMs = 10_000L)
+        val raw = attempt.text ?: return null
         return com.turnedoff.app.voice.JarvisDeviceCommandExecutor.parseStructuredClassifierLine(raw)
     }
 
@@ -216,34 +243,67 @@ class OnDeviceLlmEngine(private val context: Context) {
             appendLine("Controls:")
             appendLine(numberedScreenMenu.take(900))
         }
-        val raw = runInferenceSafe(modelFile.absolutePath, prompt, 24)?.trim() ?: return null
+        val raw = runInferenceSafe(modelFile.absolutePath, prompt, 24, timeoutMs = 8_000L).text?.trim() ?: return null
         if (raw.contains("NONE", ignoreCase = true)) return null
         val parsed = Regex("\\b(\\d{1,2})\\b").find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()
         return parsed?.takeIf { it in validIndices }
     }
 
-    private suspend fun runInferenceSafe(modelPath: String, prompt: String, maxTokens: Int): String? {
+    private suspend fun runInferenceSafe(
+        modelPath: String,
+        prompt: String,
+        maxTokens: Int,
+        timeoutMs: Long = inferenceTimeoutMs
+    ): InferenceAttempt {
         return withContext(Dispatchers.Default) {
+            val startMs = System.currentTimeMillis()
+            JarvisLog.d("ACTION_CHOSEN", "Starting local LLM inference (maxTokens=$maxTokens, timeoutMs=$timeoutMs)")
             try {
-                mutex.withLock {
-                    val llm = getOrCreateInference(modelPath, maxTokens)
-                    // Create a fresh LlmInferenceSession per query so KV-cache state is 100% wiped
-                    // between questions and low-temperature sampling prevents hallucinations.
-                    val sessionOptions = LlmInferenceSession.LlmInferenceSessionOptions.builder()
-                        .setTemperature(LOW_HALLUCINATION_TEMPERATURE)
-                        .setTopK(LOW_HALLUCINATION_TOP_K)
-                        .setTopP(LOW_HALLUCINATION_TOP_P)
-                        .setRandomSeed((System.nanoTime() and 0x7FFFFFFFL).toInt())
-                        .build()
+                val result = withTimeoutOrNull(timeoutMs) {
+                    val override = customInferenceRunner
+                    if (override != null) {
+                        override(modelPath, prompt, maxTokens)?.trim()
+                    } else {
+                        mutex.withLock {
+                            val llm = getOrCreateInference(modelPath, maxTokens)
+                            val sessionOptions = LlmInferenceSession.LlmInferenceSessionOptions.builder()
+                                .setTemperature(LOW_HALLUCINATION_TEMPERATURE)
+                                .setTopK(LOW_HALLUCINATION_TOP_K)
+                                .setTopP(LOW_HALLUCINATION_TOP_P)
+                                .setRandomSeed((System.nanoTime() and 0x7FFFFFFFL).toInt())
+                                .build()
 
-                    LlmInferenceSession.createFromOptions(llm, sessionOptions).use { session ->
-                        session.addQueryChunk(prompt)
-                        session.generateResponse()?.trim()
+                            LlmInferenceSession.createFromOptions(llm, sessionOptions).use { session ->
+                                session.addQueryChunk(prompt)
+                                session.generateResponse()?.trim()
+                            }
+                        }
                     }
                 }
-            } catch (_: Throwable) {
+                val elapsed = System.currentTimeMillis() - startMs
+                when {
+                    result == null -> {
+                        val reason = "model timed out after ${timeoutMs / 1000}s or returned null"
+                        JarvisLog.e("ACTION_RESULT", "Local LLM inference failed after ${elapsed}ms: $reason")
+                        InferenceAttempt(text = null, errorReason = reason)
+                    }
+                    result.isBlank() -> {
+                        val reason = "model returned an empty response"
+                        JarvisLog.e("ACTION_RESULT", "Local LLM returned blank output after ${elapsed}ms")
+                        InferenceAttempt(text = null, errorReason = reason)
+                    }
+                    else -> {
+                        JarvisLog.d("ACTION_RESULT", "Local LLM generated ${result.length} chars in ${elapsed}ms")
+                        InferenceAttempt(text = result, errorReason = null)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val reason = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                JarvisLog.e("ACTION_RESULT", "Local LLM inference threw exception: $reason", t)
                 release()
-                null
+                InferenceAttempt(text = null, errorReason = reason)
             }
         }
     }
@@ -351,6 +411,7 @@ class OnDeviceLlmEngine(private val context: Context) {
     companion object {
         const val SAFE_KV_MAX_TOKENS = 1024
         const val MAX_PROMPT_CHARS = 1550
+        const val LLM_INFERENCE_TIMEOUT_MS = 25_000L
         private const val MAX_GROUNDED_ARTICLES = 2
         private const val MAX_ARTICLE_SNIPPET_CHARS = 340
         private const val LOW_HALLUCINATION_TEMPERATURE = 0.22f
